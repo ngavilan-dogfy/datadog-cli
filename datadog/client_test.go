@@ -196,3 +196,27 @@ func TestTruncateUTF8Safe(t *testing.T) {
 		t.Fatalf("truncate produced invalid UTF-8: %q", got)
 	}
 }
+
+func TestFinOpsEndpoints(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/usage/estimated_cost":
+			w.Write([]byte(`{"data":[{"attributes":{"date":"2026-06","org_name":"acme","total_cost":1234.5,"charges":[{"charge_type":"total","product_name":"logs_indexed_15day","cost":500.25}]}}]}`))
+		case "/api/v1/usage/top_avg_metrics":
+			w.Write([]byte(`{"usage":[{"metric_name":"custom.foo","metric_category":"custom","avg_metric_hour":120,"max_metric_hour":480}]}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, srv.URL, "api", "app")
+	costs, err := c.GetEstimatedCost("2026-06", "2026-06")
+	if err != nil || len(costs) != 1 || costs[0].TotalCost != 1234.5 {
+		t.Fatalf("GetEstimatedCost = %+v, %v", costs, err)
+	}
+	metrics, err := c.GetTopAvgMetrics("2026-06", 10)
+	if err != nil || len(metrics) != 1 || metrics[0].MetricName != "custom.foo" || metrics[0].MaxMetricHour != 480 {
+		t.Fatalf("GetTopAvgMetrics = %+v, %v", metrics, err)
+	}
+}

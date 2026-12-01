@@ -35,6 +35,7 @@
 | `datadog dashboards read <id or --file x.json> --md` | Every widget described + broken widget diagnostics |
 | `datadog monitors explain <id> --md` | Monitor query, thresholds, groups, rolled-up data |
 | `datadog coverage --md` | Per-service monitoring gaps + proposed queries |
+| `datadog finops [--since 7d] [--months 3] --md` | Estimated USD costs, log/span noise, custom metric cardinality & cost-alert gaps |
 | `datadog status --json` · `last --minutes 30 --json` | Alerting state · recent alerts & deploys |
 | `datadog correlate --around <T> --window 20m --json` | All signals around a timestamp |
 | `datadog api <path> [-q k=v] [-F k=v]` | Any Datadog endpoint (GET + search/aggregate POSTs are reads) |

@@ -17,6 +17,16 @@ or `--threshold name=v`). Present grouped by severity; apply none without a yes.
    built from the service's real metrics.
 2. `datadog monitors review --md` + `datadog dashboards read <id> --problems --md`.
 
+## FinOps / Cost audit ("Why is our Datadog bill high?")
+`datadog finops --since 24h --months 2 --md` (alias `costs`):
+correlates estimated USD cost by product + projected month-end run-rate, top
+services by log volume & info/debug noise %, top custom metrics by active
+series/hour (cardinality spikes), top APM span services, and missing
+`datadog.estimated_usage.*` guardrail monitors with ready-to-run
+`datadog monitors create --dry-run` commands. Follow up on noisy services with
+`datadog logs patterns "service:<svc> status:info" --since 1h --md` and on
+spiky custom metrics with `datadog metrics tags <metric>`.
+
 ## Designing a better dashboard or monitor
 1. Discover real metrics and tag cardinality:
    `datadog metrics search "<part>"` → `datadog metrics tags <metric>` →

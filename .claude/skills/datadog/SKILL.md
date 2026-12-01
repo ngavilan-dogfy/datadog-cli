@@ -7,13 +7,14 @@ description: >-
   SLOs and coverage gaps. Trigger when the user asks about Datadog, alerts/alertas,
   on-call, an incident/outage/caída, errors/errores, latency/latencia/lento,
   "is X down?", "what happened at 10:00?", a deploy/despliegue, a trace id,
-  pastes a Datadog link, or wants to review/improve dashboards, monitors or
-  coverage. Do NOT use for Jira tickets or GitHub PRs unless Datadog is also
-  mentioned.
+  pastes a Datadog link, asks about Datadog costs/FinOps/factura/cardinalidad,
+  or wants to review/improve dashboards, monitors or coverage. Do NOT use for
+  Jira tickets or GitHub PRs unless Datadog is also mentioned.
 argument-hint: "[question | service | monitor id | trace id | Datadog link]"
 allowed-tools: >-
   Read,
   Bash(datadog investigate:*), Bash(datadog find:*), Bash(datadog triage:*),
+  Bash(datadog finops:*), Bash(datadog costs:*), Bash(datadog cost:*),
   Bash(datadog read:*), Bash(datadog trace:*), Bash(datadog traces:*),
   Bash(datadog logs:*), Bash(datadog metrics:*), Bash(datadog monitors:*),
   Bash(datadog dashboards read:*), Bash(datadog dashboards export:*),

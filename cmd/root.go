@@ -57,6 +57,7 @@ Understand it (made for agents: facts instead of raw data, --md or --json):
   datadog dashboards read <id>      What every widget shows, and what's wrong with it
   datadog monitors explain <id>     What a monitor watches, and what its data did
   datadog coverage                  Services nobody watches, with the monitors to add
+  datadog finops                    Estimated costs, log/span noise, custom metric cardinality & cost alerts
 
 Look things up:
   datadog monitors                  Monitors and their state (show, search)
