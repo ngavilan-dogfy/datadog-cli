@@ -1,22 +1,19 @@
 name: Feature request
-description: A command, a flag or a UI behavior you'd like.
-labels: [enhancement]
+description: Suggest an improvement or new command for datadog-cli
+labels: ["enhancement"]
 body:
   - type: textarea
     id: problem
     attributes:
-      label: The problem
-      description: What are you trying to do, and what gets in the way today?
+      label: What problem does this solve?
+      description: Describe the observability workflow or friction you run into today.
     validations:
       required: true
   - type: textarea
     id: proposal
     attributes:
-      label: What you'd like
-      description: The command or behavior you'd expect, with an example if you can.
-      render: shell
-  - type: textarea
-    id: alternatives
-    attributes:
-      label: Alternatives
-      description: Workarounds you use now, or other ways to solve it.
+      label: Proposed UX / CLI interface
+      placeholder: |
+        e.g. `datadog ... --flag`
+    validations:
+      required: false

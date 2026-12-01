@@ -196,13 +196,14 @@ An empty metric query explains itself when it can: *env:prod isn't a value of en
 
 **Designing dashboards with an agent.** The agent learns the data (`metrics tags`, `metrics describe --since 7d`), writes the dashboard JSON, and validates it against real data with `datadog dashboards read --file draft.json --problems` until no widget fails or comes back empty. You watch it take shape in `datadog ui --file draft.json`, which reloads on every save. Only after your yes does it run `datadog dashboards create --file draft.json`.
 
-### Claude Code
+### Agent skill (`/datadog`)
 
 ```bash
-datadog skill install
+datadog skill install                    # installs for all detected agents
+datadog skill install --target claude    # or: codex, cursor, antigravity, agents, all
 ```
 
-Installs the `/datadog` skill: how to investigate with this CLI (start from `triage` or a link, narrow to a service, describe before dumping), how to review and design dashboards and monitors, and a hard rule to ask before changing anything. The skill ships inside the binary and is refreshed by `datadog update`. [AGENTS.md](AGENTS.md) is the same guidance for any other agent.
+Installs the `/datadog` skill (`SKILL.md` + `references/` for progressive disclosure: incident playbooks, observability reviews/design, and query syntax) with read-only auto-approval in Claude Code. The skill ships inside the binary and is refreshed automatically by `datadog update`. [AGENTS.md](AGENTS.md) is the same guidance for any other agent.
 
 ## Scripting
 
@@ -220,12 +221,13 @@ Three commands exist mostly for automation: `datadog triage --json` (alerting mo
 
 ## Configuration
 
-**Profiles.** `datadog setup --profile staging` creates a second profile; `datadog profile use staging` switches to it; `datadog profile ls` lists them.
+**Profiles.** `datadog setup --profile staging` creates a second profile; `datadog profile use staging` switches to it; `datadog profile ls` lists them. Pass `--profile staging` (or set `DD_PROFILE=staging`) on any command to target another profile without changing the global default.
 
 | Variable | Effect |
 |---|---|
+| `DD_PROFILE` / `DATADOG_PROFILE` | Select a profile for this command without modifying `~/.config/datadog-cli/active`. |
 | `DD_API_KEY`, `DD_APP_KEY` | Override the profile's keys. Together they're enough on their own, with no profile at all. |
-| `DD_SITE` | Override the site: `datadoghq.eu`, `us5.datadoghq.com`, … |
+| `DD_SITE` | Override the site: `eu`, `datadoghq.eu`, `us5`, `us5.datadoghq.com`, … |
 | `DATADOG_READ_ONLY=1` | Refuse every command that would change Datadog, for this session. |
 | `DATADOG_CHARTS=braille\|blocks` | Chart style in the UI, overriding the saved choice. |
 | `DATADOG_NO_UPDATE_NOTIFIER=1` | Don't mention new releases after commands. |
