@@ -1,11 +1,14 @@
 package cmd
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 
 	"github.com/ngavilan-dogfy/datadog-cli/config"
 	"github.com/ngavilan-dogfy/datadog-cli/datadog"
@@ -16,8 +19,9 @@ import (
 )
 
 var (
-	cfg    *config.Profile
-	client *datadog.Client
+	cfg         *config.Profile
+	client      *datadog.Client
+	profileFlag string
 )
 
 var rootCmd = &cobra.Command{
@@ -84,13 +88,25 @@ every change for the session.`,
 		return welcome()
 	},
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
-		cfg, _ = config.LoadActive()
+		if profileFlag != "" {
+			if err := config.ValidateProfileName(profileFlag); err != nil {
+				return err
+			}
+		}
+		config.SetOverrideProfile(profileFlag)
+
+		var loadErr error
+		cfg, loadErr = config.LoadActive()
 		if cfg != nil && cfg.IsAuthenticated() {
 			client = buildClient(cfg)
+			client.SetContext(cmd.Context())
 			return guardReadOnly(cmd)
 		}
 		if !needsAuth(cmd) {
 			return nil
+		}
+		if loadErr != nil && (profileFlag != "" || strings.TrimSpace(os.Getenv("DD_PROFILE")) != "" || strings.TrimSpace(os.Getenv("DATADOG_PROFILE")) != "") {
+			return loadErr
 		}
 		// Not set up yet: in a terminal, offer the guided setup and then run
 		// the command that was asked for; elsewhere, say exactly what's missing.
@@ -105,6 +121,7 @@ every change for the session.`,
 			return notSetUpError()
 		}
 		client = buildClient(cfg)
+		client.SetContext(cmd.Context())
 		return guardReadOnly(cmd)
 	},
 }
@@ -161,11 +178,17 @@ func notSetUpError() error {
 // command already explained the problem.
 type quietError struct{ error }
 
+func init() {
+	rootCmd.PersistentFlags().StringVar(&profileFlag, "profile", "", "Profile to use for this command (overrides active profile and $DD_PROFILE)")
+}
+
 func Execute() {
 	datadog.UserAgent = "datadog-cli/" + currentBuild().Version
 	rootCmd.SilenceErrors = true
 	notifier := startNotifier()
-	err := rootCmd.Execute()
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	err := rootCmd.ExecuteContext(ctx)
 	if err != nil {
 		var quiet quietError
 		if !errors.As(err, &quiet) {

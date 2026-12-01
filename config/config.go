@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 
 	"gopkg.in/yaml.v3"
@@ -138,9 +139,32 @@ func profilePath(name string) string {
 	return filepath.Join(ProfileDir(), name+".yaml")
 }
 
+// ValidateProfileName rejects empty names and anything that could escape the
+// profiles directory (path separators, "..", etc.).
+func ValidateProfileName(name string) error {
+	if name == "" || name == "." || name == ".." {
+		return fmt.Errorf("invalid profile name %q", name)
+	}
+	for _, r := range name {
+		ok := (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') ||
+			(r >= '0' && r <= '9') || r == '-' || r == '_' || r == '.'
+		if !ok {
+			return fmt.Errorf("invalid profile name %q — use only letters, digits, '-', '_' or '.'", name)
+		}
+	}
+	return nil
+}
+
 // --- active profile ---
 
-func ActiveName() string {
+var overrideProfile string
+
+// SetOverrideProfile pins ActiveName() for this process (used by --profile).
+func SetOverrideProfile(name string) {
+	overrideProfile = strings.TrimSpace(name)
+}
+
+func persistedActiveName() string {
 	data, err := os.ReadFile(activePath())
 	if err != nil {
 		return "default"
@@ -152,7 +176,27 @@ func ActiveName() string {
 	return name
 }
 
+func envProfileName() string {
+	if v := strings.TrimSpace(os.Getenv("DD_PROFILE")); v != "" {
+		return v
+	}
+	return strings.TrimSpace(os.Getenv("DATADOG_PROFILE"))
+}
+
+func ActiveName() string {
+	if overrideProfile != "" {
+		return overrideProfile
+	}
+	if env := envProfileName(); env != "" {
+		return env
+	}
+	return persistedActiveName()
+}
+
 func SetActive(name string) error {
+	if err := ValidateProfileName(name); err != nil {
+		return err
+	}
 	if !Exists(name) {
 		return fmt.Errorf("profile %q does not exist", name)
 	}
@@ -163,6 +207,9 @@ func SetActive(name string) error {
 // --- CRUD ---
 
 func Load(name string) (*Profile, error) {
+	if err := ValidateProfileName(name); err != nil {
+		return nil, err
+	}
 	p := &Profile{Name: name}
 	data, err := os.ReadFile(profilePath(name))
 	if err != nil {
@@ -183,8 +230,11 @@ func LoadActive() (*Profile, error) {
 	if err != nil {
 		// No profile on disk: environment variables alone are enough (CI,
 		// containers, agents): DD_API_KEY + DD_APP_KEY [+ DD_SITE].
-		if envP := envProfile(); envP != nil {
-			return envP, nil
+		// Only fall back when no explicit profile override was requested.
+		if overrideProfile == "" && envProfileName() == "" {
+			if envP := envProfile(); envP != nil {
+				return envP, nil
+			}
 		}
 		return nil, err
 	}
@@ -196,7 +246,11 @@ func LoadActive() (*Profile, error) {
 		p.AppKey = v
 	}
 	if v := os.Getenv("DD_SITE"); v != "" {
-		p.Site = v
+		if s, ok := ParseSite(v); ok {
+			p.Site = s
+		} else {
+			p.Site = v
+		}
 	}
 	if envReadOnly() {
 		p.ReadOnly = true
@@ -238,6 +292,9 @@ func envProfile() *Profile {
 // Save writes the profile atomically (temp file + rename), readable only by
 // the user: a reader must never see a half-written file.
 func Save(p *Profile) error {
+	if err := ValidateProfileName(p.Name); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(ProfileDir(), 0700); err != nil {
 		return err
 	}
@@ -277,6 +334,9 @@ func Mask(key string) string {
 }
 
 func Create(name string) (*Profile, error) {
+	if err := ValidateProfileName(name); err != nil {
+		return nil, err
+	}
 	if Exists(name) {
 		return nil, fmt.Errorf("profile %q already exists", name)
 	}
@@ -288,16 +348,22 @@ func Create(name string) (*Profile, error) {
 }
 
 func Delete(name string) error {
+	if err := ValidateProfileName(name); err != nil {
+		return err
+	}
 	if !Exists(name) {
 		return fmt.Errorf("profile %q not found", name)
 	}
-	if ActiveName() == name {
+	if ActiveName() == name || persistedActiveName() == name {
 		return fmt.Errorf("cannot delete active profile %q — switch first", name)
 	}
 	return os.Remove(profilePath(name))
 }
 
 func Exists(name string) bool {
+	if ValidateProfileName(name) != nil {
+		return false
+	}
 	_, err := os.Stat(profilePath(name))
 	return err == nil
 }
@@ -321,7 +387,7 @@ func List() ([]string, error) {
 
 // --- property access ---
 
-var ValidKeys = []string{"site", "api_key", "app_key", "max_results"}
+var ValidKeys = []string{"site", "api_key", "app_key", "max_results", "read_only"}
 
 func (p *Profile) Get(key string) (string, error) {
 	switch key {
@@ -336,6 +402,8 @@ func (p *Profile) Get(key string) (string, error) {
 			return "25", nil
 		}
 		return fmt.Sprintf("%d", p.MaxResults), nil
+	case "read_only":
+		return strconv.FormatBool(p.ReadOnly), nil
 	default:
 		return "", fmt.Errorf("unknown key %q — valid keys: %s", key, strings.Join(ValidKeys, ", "))
 	}
@@ -344,15 +412,27 @@ func (p *Profile) Get(key string) (string, error) {
 func (p *Profile) Set(key, value string) error {
 	switch key {
 	case "site":
-		p.Site = value
+		if s, ok := ParseSite(value); ok {
+			p.Site = s
+		} else {
+			p.Site = strings.TrimSpace(value)
+		}
 	case "api_key":
 		p.APIKey = value
 	case "app_key":
 		p.AppKey = value
 	case "max_results":
-		n := 25
-		fmt.Sscanf(value, "%d", &n)
+		n, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || n <= 0 {
+			return fmt.Errorf("max_results must be a positive integer")
+		}
 		p.MaxResults = n
+	case "read_only":
+		b, err := strconv.ParseBool(strings.TrimSpace(value))
+		if err != nil {
+			return fmt.Errorf("read_only must be true or false")
+		}
+		p.ReadOnly = b
 	default:
 		return fmt.Errorf("unknown key %q — valid keys: %s", key, strings.Join(ValidKeys, ", "))
 	}

@@ -72,3 +72,65 @@ func TestParseSite(t *testing.T) {
 		t.Error("Mask")
 	}
 }
+
+func TestValidateProfileNameAndOverride(t *testing.T) {
+	for _, bad := range []string{"", ".", "..", "../evil", "a/b", "bad name"} {
+		if err := ValidateProfileName(bad); err == nil {
+			t.Errorf("ValidateProfileName(%q) = nil, want error", bad)
+		}
+	}
+
+	t.Setenv("HOME", t.TempDir())
+	if err := Save(&Profile{Name: "default", APIKey: "a", AppKey: "b", Site: "datadoghq.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := Save(&Profile{Name: "staging", APIKey: "c", AppKey: "d", Site: "datadoghq.eu"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := SetActive("default"); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Setenv("DD_PROFILE", "staging")
+	if got := ActiveName(); got != "staging" {
+		t.Fatalf("ActiveName() with DD_PROFILE = %q, want staging", got)
+	}
+	if err := Delete("default"); err == nil {
+		t.Fatal("expected error deleting persisted active profile")
+	}
+
+	SetOverrideProfile("default")
+	defer SetOverrideProfile("")
+	if got := ActiveName(); got != "default" {
+		t.Fatalf("ActiveName() with override = %q, want default", got)
+	}
+}
+
+func TestLoadActiveNormalizesDDSiteAndSetValidation(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if err := Save(&Profile{Name: "default", APIKey: "a", AppKey: "b", Site: "datadoghq.com"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("DD_SITE", "eu")
+	got, err := LoadActive()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Site != "datadoghq.eu" {
+		t.Fatalf("DD_SITE=eu normalized to %q, want datadoghq.eu", got.Site)
+	}
+
+	p := &Profile{}
+	if err := p.Set("site", "us5"); err != nil || p.Site != "us5.datadoghq.com" {
+		t.Fatalf("Set(site, us5) = %v, %q", err, p.Site)
+	}
+	if err := p.Set("read_only", "true"); err != nil || !p.ReadOnly {
+		t.Fatalf("Set(read_only, true) = %v, %v", err, p.ReadOnly)
+	}
+	if err := p.Set("max_results", "abc"); err == nil {
+		t.Error("expected error for invalid max_results")
+	}
+	if err := p.Set("max_results", "0"); err == nil {
+		t.Error("expected error for zero max_results")
+	}
+}
