@@ -36,6 +36,10 @@
 | `datadog monitors explain <id> --md` | Monitor query, thresholds, groups, rolled-up data |
 | `datadog coverage --md` | Per-service monitoring gaps + proposed queries |
 | `datadog finops [--since 7d] [--months 3] --md` | Estimated USD costs, log/span noise, custom metric cardinality & cost-alert gaps |
+| `datadog errors [--service S] [--since 24h] --md` | Grouped APM Error Tracking issues (exceptions, counts, status) |
+| `datadog containers [--filter tags] --json` | Running containers/pods (image, tag, state, host) |
+| `datadog deploy verify <svc> [--since 15m]` | Post-deploy health gate (exit 0 healthy, 2 degraded) |
+| `datadog monitors wait <id> [--state OK]` | Block until monitor reaches target state (exit 0 ok, 2 timeout) |
 | `datadog status --json` · `last --minutes 30 --json` | Alerting state · recent alerts & deploys |
 | `datadog correlate --around <T> --window 20m --json` | All signals around a timestamp |
 | `datadog api <path> [-q k=v] [-F k=v]` | Any Datadog endpoint (GET + search/aggregate POSTs are reads) |

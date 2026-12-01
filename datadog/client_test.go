@@ -220,3 +220,39 @@ func TestFinOpsEndpoints(t *testing.T) {
 		t.Fatalf("GetTopAvgMetrics = %+v, %v", metrics, err)
 	}
 }
+
+func TestNewCapabilityEndpoints(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/error-tracking/issues/search":
+			w.Write([]byte(`{"data":[{"id":"r1","attributes":{"total_count":42},"relationships":{"issue":{"data":{"id":"iss-1"}}}}],"included":[{"id":"iss-1","type":"issue","attributes":{"error_type":"TimeoutError","error_message":"db timeout","service":"checkout","state":"OPEN"}}]}`))
+		case "/api/v2/containers":
+			w.Write([]byte(`{"data":[{"id":"c1","attributes":{"name":"api-pod","image_name":"gcr.io/app/api","image_tag":"v2","state":"running","host":"node-1"}}]}`))
+		case "/api/v1/dashboard/abc-123":
+			w.Write([]byte(`{"id":"abc-123","title":"Updated"}`))
+		case "/api/v1/notebooks":
+			w.Write([]byte(`{"data":{"id":777,"attributes":{"name":"Incident"}}}`))
+		default:
+			w.WriteHeader(404)
+		}
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, "https://app.datadoghq.eu", "api", "app")
+	errs, err := c.SearchErrorTrackingIssues("service:checkout", 1, 2, 10)
+	if err != nil || len(errs) != 1 || errs[0].ErrorType != "TimeoutError" || errs[0].Count != 42 {
+		t.Fatalf("SearchErrorTrackingIssues = %+v, %v", errs, err)
+	}
+	conts, err := c.ListContainers("env:prod", 10)
+	if err != nil || len(conts) != 1 || conts[0].Name != "api-pod" {
+		t.Fatalf("ListContainers = %+v, %v", conts, err)
+	}
+	dash, err := c.UpdateDashboard("abc-123", map[string]any{"title": "Updated"})
+	if err != nil || dash["title"] != "Updated" {
+		t.Fatalf("UpdateDashboard = %+v, %v", dash, err)
+	}
+	nb, err := c.CreateNotebook("Incident", "# Title\n\nIntro\n\n## Details\nBody")
+	if err != nil || nb.ID != 777 || !strings.HasSuffix(nb.URL, "/notebook/777") {
+		t.Fatalf("CreateNotebook = %+v, %v", nb, err)
+	}
+}

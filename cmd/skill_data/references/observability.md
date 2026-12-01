@@ -48,7 +48,8 @@ spiky custom metrics with `datadog metrics tags <metric>`.
 | `downtimes schedule --scope … --duration …` · `cancel <id>` | Scheduled silences |
 | `hosts mute/unmute` | Silence a host |
 | `monitors create/edit/import/delete` | Change monitors (`create --dry-run` previews) |
-| `dashboards create/clone/import/delete` | Change dashboards (`create --dry-run` previews) |
+| `dashboards create/update/clone/import/delete` | Change dashboards (`create/update --dry-run` previews diff) |
+| `notebooks create --name … --from-md <file\|->` | Publish a markdown report as a Datadog Notebook (`--dry-run` previews) |
 | `incidents create/update` | Declare or update an incident |
 | `events post` · `deploy` | Post an event (`deploy --dry-run` previews) |
 | `synthetics trigger` | Run synthetic tests now |

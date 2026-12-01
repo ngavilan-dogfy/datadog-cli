@@ -179,6 +179,11 @@ func notSetUpError() error {
 // command already explained the problem.
 type quietError struct{ error }
 
+// errExitCode2 signals a distinct non-fatal exit code 2 (e.g. monitor wait
+// timeout or degraded deploy verify gate) so CI scripts can tell it apart
+// from API/config errors (exit 1).
+var errExitCode2 = errors.New("exit 2")
+
 func init() {
 	rootCmd.PersistentFlags().StringVar(&profileFlag, "profile", "", "Profile to use for this command (overrides active profile and $DD_PROFILE)")
 }
@@ -192,10 +197,10 @@ func Execute() {
 	err := rootCmd.ExecuteContext(ctx)
 	if err != nil {
 		var quiet quietError
-		if !errors.As(err, &quiet) {
+		if !errors.As(err, &quiet) && !errors.Is(err, errExitCode2) {
 			fmt.Fprintln(os.Stderr, "Error:", err)
 		}
-		if wantsJSON() {
+		if wantsJSON() && !errors.Is(err, errExitCode2) {
 			// One parseable line on stderr for scripts/agents running with --json.
 			if enc, jerr := json.Marshal(map[string]string{"error": err.Error()}); jerr == nil {
 				fmt.Fprintln(os.Stderr, string(enc))
@@ -204,6 +209,9 @@ func Execute() {
 	}
 	notifier.Print(os.Stderr)
 	if err != nil {
+		if errors.Is(err, errExitCode2) {
+			os.Exit(2)
+		}
 		os.Exit(1)
 	}
 }
