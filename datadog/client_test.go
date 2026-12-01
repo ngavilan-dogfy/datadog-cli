@@ -1,10 +1,14 @@
 package datadog
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
+	"unicode/utf8"
 )
 
 func TestAPIErrorMessage(t *testing.T) {
@@ -128,5 +132,67 @@ func TestDoSendsAuthAndUserAgent(t *testing.T) {
 	c := NewClient(srv.URL, srv.URL, "api", "app")
 	if _, err := c.do("GET", "/test", nil); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestDoDoesNotRetry5xxOnMutatingPOST(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.WriteHeader(502)
+		w.Write([]byte(`{"errors":["bad gateway"]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, srv.URL, "api", "app")
+	if _, err := c.do("POST", "/api/v1/events", map[string]string{"title": "deploy"}); err == nil {
+		t.Fatal("expected error on 502")
+	}
+	if got := atomic.LoadInt32(&calls); got != 1 {
+		t.Fatalf("mutating POST must not retry on 5xx: got %d calls", got)
+	}
+}
+
+func TestDoRetries5xxOnReadOnlySearchPOST(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if atomic.AddInt32(&calls, 1) == 1 {
+			w.WriteHeader(503)
+			return
+		}
+		w.Write([]byte(`{"data":[]}`))
+	}))
+	defer srv.Close()
+
+	c := NewClient(srv.URL, srv.URL, "api", "app")
+	if _, err := c.do("POST", "/api/v2/logs/events/search", map[string]string{}); err != nil {
+		t.Fatalf("read-only search POST should retry 503: %v", err)
+	}
+	if got := atomic.LoadInt32(&calls); got != 2 {
+		t.Fatalf("expected 2 calls, got %d", got)
+	}
+}
+
+func TestDoRespectsContextCancel(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-RateLimit-Reset", "30")
+		w.WriteHeader(429)
+	}))
+	defer srv.Close()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	c := NewClient(srv.URL, srv.URL, "api", "app")
+	c.SetContext(ctx)
+	if _, err := c.do("GET", "/test", nil); !errors.Is(err, context.Canceled) {
+		t.Fatalf("expected context.Canceled, got %v", err)
+	}
+}
+
+func TestTruncateUTF8Safe(t *testing.T) {
+	s := strings.Repeat("áéíóúñ🚀", 20)
+	got := truncate(s, 15)
+	if !utf8.ValidString(got) {
+		t.Fatalf("truncate produced invalid UTF-8: %q", got)
 	}
 }

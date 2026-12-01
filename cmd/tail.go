@@ -12,6 +12,7 @@ import (
 	"github.com/ngavilan-dogfy/datadog-cli/ui"
 
 	"github.com/charmbracelet/lipgloss"
+	"github.com/charmbracelet/x/ansi"
 )
 
 func tailLogs(query string, interval time.Duration, jsonOutput bool) error {
@@ -83,9 +84,10 @@ func tailFetch(query string, since time.Time, seen map[string]bool, jsonOutput b
 		}
 	}
 
-	// Evict old entries from seen map
+	// Evict old entries from seen map (clear in place — reassigning the map
+	// parameter would leave the caller's map growing unbounded).
 	if len(seen) > 5000 {
-		seen = make(map[string]bool)
+		clear(seen)
 	}
 
 	return nil
@@ -100,23 +102,14 @@ func renderTailLine(log datadog.LogData) {
 	statusColor := ui.LogStatusColor(log.Attributes.Status)
 	status := lipgloss.NewStyle().Foreground(statusColor).Bold(true).Width(8).Render(log.Attributes.Status)
 
-	host := log.Attributes.Host
-	if len(host) > 20 {
-		host = host[:17] + "..."
-	}
+	host := ansi.Truncate(log.Attributes.Host, 20, "...")
 	hostStyled := lipgloss.NewStyle().Foreground(ui.Muted).Width(20).Render(host)
 
-	service := log.Attributes.Service
-	if len(service) > 15 {
-		service = service[:12] + "..."
-	}
+	service := ansi.Truncate(log.Attributes.Service, 15, "...")
 	serviceStyled := lipgloss.NewStyle().Foreground(ui.Secondary).Width(15).Render(service)
 
-	msg := log.Attributes.Message
-	msg = strings.ReplaceAll(msg, "\n", " ")
-	if len(msg) > 100 {
-		msg = msg[:97] + "..."
-	}
+	msg := strings.ReplaceAll(log.Attributes.Message, "\n", " ")
+	msg = ansi.Truncate(msg, 100, "...")
 
 	tsStyled := lipgloss.NewStyle().Foreground(ui.Muted).Render(ts)
 	fmt.Printf("%s %s %s %s %s\n", tsStyled, status, hostStyled, serviceStyled, msg)

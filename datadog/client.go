@@ -2,6 +2,7 @@ package datadog
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -21,6 +22,18 @@ type Client struct {
 	httpClient *http.Client
 	apiKey     string
 	appKey     string
+	ctx        context.Context
+}
+
+// SetContext attaches a base context to the client so in-flight requests and
+// retry/rate-limit waits can be cancelled cleanly (e.g. on Ctrl+C).
+func (c *Client) SetContext(ctx context.Context) { c.ctx = ctx }
+
+func (c *Client) ctxOrBg() context.Context {
+	if c.ctx != nil {
+		return c.ctx
+	}
+	return context.Background()
 }
 
 func NewClient(apiURL, appURL, apiKey, appKey string) *Client {
@@ -52,6 +65,9 @@ func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 		bodyData = data
 	}
 
+	ctx := c.ctxOrBg()
+	readOnly := ReadOnlyRequest(method, path)
+
 	var lastErr error
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		var bodyReader io.Reader
@@ -59,7 +75,7 @@ func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 			bodyReader = bytes.NewReader(bodyData)
 		}
 
-		req, err := http.NewRequest(method, c.apiURL+path, bodyReader)
+		req, err := http.NewRequestWithContext(ctx, method, c.apiURL+path, bodyReader)
 		if err != nil {
 			return nil, err
 		}
@@ -72,27 +88,53 @@ func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 
 		resp, err := c.httpClient.Do(req)
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
-			time.Sleep(backoff(attempt))
+			if !readOnly || attempt == maxRetries {
+				break
+			}
+			if err := sleepContext(ctx, backoff(attempt)); err != nil {
+				return nil, err
+			}
 			continue
 		}
 
 		respBody, err := io.ReadAll(resp.Body)
 		resp.Body.Close()
 		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			lastErr = err
-			time.Sleep(backoff(attempt))
+			if !readOnly || attempt == maxRetries {
+				break
+			}
+			if err := sleepContext(ctx, backoff(attempt)); err != nil {
+				return nil, err
+			}
 			continue
 		}
 
 		switch {
 		case resp.StatusCode == 429:
 			lastErr = fmt.Errorf("rate limited (429)%s: %s", rateLimitName(resp), apiErrorMessage(respBody))
-			time.Sleep(retryAfter(resp, attempt))
+			if attempt == maxRetries {
+				break
+			}
+			if err := sleepContext(ctx, retryAfter(resp, attempt)); err != nil {
+				return nil, err
+			}
 			continue
 		case resp.StatusCode >= 500:
 			lastErr = fmt.Errorf("API error %d: %s", resp.StatusCode, apiErrorMessage(respBody))
-			time.Sleep(backoff(attempt))
+			if !readOnly || attempt == maxRetries {
+				break
+			}
+			if err := sleepContext(ctx, backoff(attempt)); err != nil {
+				return nil, err
+			}
 			continue
 		case resp.StatusCode == 403:
 			msg := "forbidden (403) — your keys can't read this; 'datadog doctor' shows what they can access"
@@ -106,10 +148,27 @@ func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
 			return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, apiErrorMessage(respBody))
 		}
 
-		return respBody, nil
+		if resp.StatusCode < 400 {
+			return respBody, nil
+		}
+		break
 	}
 
+	if !readOnly && lastErr != nil && !strings.Contains(lastErr.Error(), "429") {
+		return nil, lastErr
+	}
 	return nil, fmt.Errorf("giving up after %d retries: %w", maxRetries, lastErr)
+}
+
+func sleepContext(ctx context.Context, d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-t.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func backoff(attempt int) time.Duration {
@@ -179,11 +238,12 @@ func apiErrorMessage(body []byte) string {
 	return truncate(string(body), 2000)
 }
 
-func truncate(s string, max int) string {
-	if len(s) <= max {
+func truncate(s string, maxRunes int) string {
+	runes := []rune(s)
+	if len(runes) <= maxRunes {
 		return s
 	}
-	return s[:max] + "..."
+	return string(runes[:maxRunes]) + "..."
 }
 
 // --- Validate ---
@@ -291,12 +351,12 @@ func (c *Client) MuteHost(hostname string, end int64, message string) error {
 	if message != "" {
 		body["message"] = message
 	}
-	_, err := c.do("POST", "/api/v1/host/"+hostname+"/mute", body)
+	_, err := c.do("POST", "/api/v1/host/"+url.PathEscape(hostname)+"/mute", body)
 	return err
 }
 
 func (c *Client) UnmuteHost(hostname string) error {
-	_, err := c.do("POST", "/api/v1/host/"+hostname+"/unmute", nil)
+	_, err := c.do("POST", "/api/v1/host/"+url.PathEscape(hostname)+"/unmute", nil)
 	return err
 }
 
@@ -395,7 +455,7 @@ func (c *Client) ScheduleDowntime(scope, message string, start, end time.Time, m
 }
 
 func (c *Client) CancelDowntime(id string) error {
-	_, err := c.do("DELETE", "/api/v2/downtime/"+id, nil)
+	_, err := c.do("DELETE", "/api/v2/downtime/"+url.PathEscape(id), nil)
 	return err
 }
 
@@ -415,7 +475,7 @@ func (c *Client) ListIncidents() ([]IncidentData, error) {
 }
 
 func (c *Client) GetIncident(id string) (*IncidentData, error) {
-	data, err := c.do("GET", "/api/v2/incidents/"+id, nil)
+	data, err := c.do("GET", "/api/v2/incidents/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, err
 	}
@@ -450,7 +510,7 @@ func (c *Client) ListSLOs(query string) ([]SLO, error) {
 }
 
 func (c *Client) GetSLO(id string) (*SLO, error) {
-	data, err := c.do("GET", "/api/v1/slo/"+id, nil)
+	data, err := c.do("GET", "/api/v1/slo/"+url.PathEscape(id), nil)
 	if err != nil {
 		return nil, err
 	}
