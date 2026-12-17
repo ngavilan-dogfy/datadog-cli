@@ -60,18 +60,24 @@ In CI and containers there is nothing to set up: `DD_API_KEY`, `DD_APP_KEY` and 
 
 ## The terminal UI
 
-Open `datadog ui` to investigate an incident or `datadog ui --demo` to try the same workspace offline. Use `datadog ui --tab now` for the classic organization overview. The visible tab loads first. Now and Monitors share a short-lived snapshot.
+Open `datadog ui` to investigate an incident or `datadog ui --demo` to try the same workspace offline. Use `datadog ui --tab now` for the organization overview. The visible tab loads first. Now and Monitors share a short-lived snapshot.
+
+All six tabs share a header, time or scope row, selection list, detail area and shortcuts. Press `Ctrl+K` or click the title to jump between tabs, even while typing. Click the time row to choose a range. Use ↑/↓ or the mouse to select an item and Enter to open it. Below 56 columns, the detail takes the full width. Open dashboards show a widget index from 110 columns and hide it in zoom.
+
+Use `--lang es` or `--lang en` for the TUI, or set `DATADOG_UI_LANG`. The existing `incident_language` preference in `~/.config/datadog-cli/ui.json` applies to every tab. Datadog names, queries and messages retain their source language.
 
 ![Incident workspace with priority-sorted services, three time-series strips and recent changes, shown in Spanish with simulated data](assets/incident.png)
 
 | | |
 |---|---|
 | **Now** — is anything wrong right now? What's alerting, open incidents, SLOs at risk, which services are logging errors and what changed recently, with repeated events folded into one line. | <img src="assets/now.png" width="420" alt="The Now tab"> |
+| **Dashboard library** — filter by title, ID or author. Pause on a dashboard to preview its variables and contents. Widget queries start when you open it. | <img src="assets/dashboard-list.png" width="420" alt="Dashboard library and preview"> |
 | **Dashboards** — laid out on Datadog's 12-column grid: time series, query values, top lists, change widgets, notes, groups, log streams and monitor summaries, with template variables (`v`) and one time range for all of them (`t`). | <img src="assets/dashboard.png" width="420" alt="A dashboard"> |
 | **Zoom** — `⏎` on a widget fills the screen; `←` `→` move a cursor that reads exact values, and the queries are listed below. | <img src="assets/zoom.png" width="420" alt="A zoomed chart with its cursor"> |
-| **Monitors** — grouped by state, P1 first. A monitor's page charts what it watches against its thresholds, lists its groups and renders the message as it reads in the current state. `m` mutes for a while, `u` unmutes. | <img src="assets/monitor.png" width="420" alt="A monitor and its thresholds"> |
+| **Monitors** — grouped by state, P1 first. Select a monitor to preview its thresholds, owner, query and message. | <img src="assets/monitors.png" width="420" alt="Monitor selection and preview"> |
+| **Monitor details** — a monitor's page charts what it watches against its thresholds, lists its groups and renders the message as it reads in the current state. `m` mutes for a while, `u` unmutes. | <img src="assets/monitor.png" width="420" alt="A monitor and its thresholds"> |
 | **Logs** — volume by status over time, the matching lines, and a detail view with every attribute and the stack trace. `L` tails live, `s` narrows to the log's service. | <img src="assets/logs.png" width="420" alt="Logs with the volume histogram"> |
-| **Metrics** — type a metric (`tab` completes), then change the space aggregation with `a` and the grouping with `b`. | <img src="assets/metrics.png" width="420" alt="The metrics explorer"> |
+| **Metrics** — select a preset or type a metric (`Tab` completes). Use ↑/↓ to select a series, ←/→ to inspect a value, then change the space aggregation with `a` and the grouping with `b`. | <img src="assets/metrics.png" width="420" alt="The metrics explorer"> |
 
 ### Incident workspace
 
@@ -83,7 +89,7 @@ datadog ui --trace 8202096045573558039
 
 **Incident** opens by default. Click a service in the left rail or use ↑/↓. Choose `1` Changes, `2` Logs or `3` Traces on the right, or click the corresponding view. `Esc` opens Now, where the normal 1–6 tab shortcuts apply. Press `6` to return.
 
-The roster uses the most severe matching monitor and shows its priority. The three plots share a time range and have independent scales. They show HTTP p95 latency, error rate and request volume. The numbers show the mean bucket p95, aligned error rate and requests per second, with baseline values underneath. Gaps remain unmeasured. Use `--lang es` or `--lang en` for the incident view, or set `DATADOG_UI_LANG`. Saved preferences in `~/.config/datadog-cli/ui.json` accept `incident_language` with the same values. Monitor names, log messages and deployment titles retain their source language. The service list uses catalog entries and tagged monitors. Enter a service with `F` if it is missing. Move between services with ↑/↓ and between changes, logs, traces and split mode with ←/→. Press `b` to compare against yesterday, last week, the preceding window or a matching deploy. The pre-deploy comparison uses equal windows around the event. Use `J`/`K` to scroll, `T` for a trace ID, and `s` for metrics beside logs. Indexed trace samples can be incomplete.
+The roster uses the most severe matching monitor and shows its priority. The three plots share a time range and have independent scales. They show HTTP p95 latency, error rate and request volume. The numbers show the mean bucket p95, aligned error rate and requests per second, with baseline values underneath. Gaps remain unmeasured. The service list uses catalog entries and tagged monitors. Enter a service with `F` if it is missing. Move between services with ↑/↓ and between changes, logs, traces and split mode with ←/→. Press `b` to compare against yesterday, last week, the preceding window or a matching deploy. The pre-deploy comparison uses equal windows around the event. Use `J`/`K` to scroll, `T` for a trace ID, and `s` for metrics beside logs. Indexed trace samples can be incomplete.
 
 `F` accepts space-separated tags such as `service:api env:prod team:web`. The scope filters matching monitors, SLOs, logs and metric queries, and fills matching dashboard template variables. Organization-wide incidents and change feeds on Now remain global. Dashboard widgets without a matching variable retain their own scope. `W` toggles on-call mode. Now can refresh every 15 seconds and Incident every 20 seconds. A failed live log read pauses the stream and shows the error.
 
@@ -98,13 +104,13 @@ Charts are drawn with braille dots, which are finer, or with blocks, which work 
 
 | Key | Where | Action |
 |---|---|---|
-| `Tab` | main screens | Now · Dashboards · Monitors · Logs · Metrics · Incident |
+| `Tab` | main screens outside text entry | Cycle through tabs. In an open dashboard, cycle through widgets. |
 | `1`–`3`, `Esc` | Incident | Changes, logs, traces, or return to Now |
 | `1`–`6` | other screens | Switch tabs |
 | `F` / `W` | anywhere outside text entry | Scope / on-call |
 | `*` / `H` | logs, metrics | Favorite / history |
 | `b` / `s` / `T` | Incident | Compare / split / trace ID |
-| `:` / `Ctrl+K` | everywhere | Jump to a dashboard, monitor or tab |
+| `Ctrl+K` / `:` | outside dialogs | Jump to a dashboard, monitor or tab. Use `Ctrl+K` while editing a query. |
 | `t` | everywhere | Time range |
 | `B` | everywhere | Braille or block charts |
 | `?` | everywhere | Every key for the current screen |

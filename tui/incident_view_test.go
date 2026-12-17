@@ -51,7 +51,7 @@ func TestIncidentDesktopNavigation(t *testing.T) {
 				t.Fatal("could not reach last service")
 			}
 			h.keys("<esc>")
-			h.expect("Alerting")
+			h.expect("Alertas")
 			h.keys("2")
 			h.expect("Checkout")
 			h.keys("6")

@@ -15,6 +15,7 @@ import (
 )
 
 type renderOpts struct {
+	es      bool
 	focused bool
 	style   viz.Style
 	spin    int
@@ -56,7 +57,7 @@ func renderWidget(w *widget, d *widgetData, loading bool, width, height int, o r
 	var content []string
 	switch {
 	case d == nil && loading:
-		content = centered(sMuted().Render(spinnerFrames[o.spin%len(spinnerFrames)]+" loading"), width, body)
+		content = centered(sMuted().Render(spinnerFrames[o.spin%len(spinnerFrames)]+o.label(" loading", " cargando")), width, body)
 	case d != nil && d.err != nil:
 		content = errorBox(d.err.Error(), width, body)
 	default:
@@ -72,6 +73,12 @@ func renderWidget(w *widget, d *widgetData, loading bool, width, height int, o r
 	return lines
 }
 
+func (o renderOpts) label(en, es string) string {
+	if o.es {
+		return es
+	}
+	return en
+}
 func widgetTitle(w *widget, d *widgetData, loading bool, width int, o renderOpts) string {
 	bar := sFaint().Render(gBar)
 	title := w.Title
@@ -95,7 +102,11 @@ func widgetTitle(w *widget, d *widgetData, loading bool, width int, o renderOpts
 	if right != "" {
 		right = " " + right
 	}
-	return spread(bar+" "+st.Render(trunc(title, max(1, width-2-sw(right)))), right, width)
+	line := spread(bar+" "+st.Render(trunc(title, max(1, width-2-sw(right)))), right, width)
+	if o.focused {
+		return paintBg(line, th.sel)
+	}
+	return line
 }
 
 func groupTitle(w *widget, width int, focused bool) string {
@@ -156,32 +167,32 @@ func widgetBody(w *widget, d *widgetData, width, height int, o renderOpts) []str
 		case "timeseries", "query_value", "toplist", "change", "list_stream", "log_stream", "manage_status", "hostmap":
 			return nil
 		}
-		return centered(sMuted().Render(strings.ReplaceAll(w.Type, "_", " ")+" "+gDot+" o opens it in Datadog"), width, height)
+		return centered(sMuted().Render(strings.ReplaceAll(w.Type, "_", " ")+" "+gDot+o.label(" o opens it in Datadog", " pulsa o para abrir en Datadog")), width, height)
 	}
 	switch w.Type {
 	case "timeseries":
 		return timeseriesLines(w, d, width, height, o)
 	case "query_value":
-		return queryValueLines(w, d, width, height)
+		return o.queryValueLines(w, d, width, height)
 	case "toplist", "sunburst", "treemap", "geomap", "query_table":
-		return toplistLines(w, d, width, height)
+		return o.toplistLines(w, d, width, height)
 	case "change":
-		return changeLines(w, d, width, height)
+		return o.changeLines(w, d, width, height)
 	case "hostmap":
-		return hostmapLines(d, width, height)
+		return o.hostmapLines(d, width, height)
 	case "list_stream", "log_stream":
-		return logLines(d, width, height)
+		return o.logLines(d, width, height)
 	case "manage_status", "monitor_summary":
-		return monitorSummaryLines(d, width, height)
+		return o.monitorSummaryLines(d, width, height)
 	}
-	return centered(sMuted().Render("No data"), width, height)
+	return centered(sMuted().Render(o.label("No data", "Sin datos")), width, height)
 }
 
 // ─── timeseries ──────────────────────────────────────────────────
 
 func timeseriesLines(w *widget, d *widgetData, width, height int, o renderOpts) []string {
 	if len(d.series) == 0 {
-		return centered(sMuted().Render("No data"), width, height)
+		return centered(sMuted().Render(o.label("No data", "Sin datos")), width, height)
 	}
 	legendRows := 0
 	switch {
@@ -209,30 +220,30 @@ func timeseriesLines(w *widget, d *widgetData, width, height int, o renderOpts) 
 		return lines
 	}
 	if !o.zoom {
-		return append(lines, legendLines(d, nil, width, legendRows, false)...)
+		return append(lines, o.legendLines(d, nil, width, legendRows)...)
 	}
 	var values []float64
-	when := sMuted().Render("latest")
+	when := sMuted().Render(o.label("latest", "último"))
 	if o.cursor >= 0 {
 		var t int64
 		t, values = c.At(o.cursor)
-		when = sMuted().Render("at ") + time.UnixMilli(t).Local().Format("Jan 2 15:04")
+		when = sMuted().Render(o.label("at ", "a las ")) + time.UnixMilli(t).Local().Format(o.label("Jan 2 15:04", "15:04 · 02/01"))
 	}
 	head := "  " + when
 	for _, m := range c.Markers {
 		label := m.Label
 		if label == "" {
-			label = "marker"
+			label = o.label("marker", "marca")
 		}
 		head += "    " + fg(m.Color).Render("╌ "+label+" "+viz.Format(m.Value, d.unit))
 	}
 	lines = append(lines, fit(head, width))
-	return append(lines, legendLines(d, values, width, legendRows-1, true)...)
+	return append(lines, o.legendLines(d, values, width, legendRows-1)...)
 }
 
 // legendLines lists series with their last value (or the value under the
 // cursor when zoomed), biggest first.
-func legendLines(d *widgetData, atCursor []float64, width, rows int, zoom bool) []string {
+func (o renderOpts) legendLines(d *widgetData, atCursor []float64, width, rows int) []string {
 	type entry struct {
 		name  string
 		color lipglossColor
@@ -257,11 +268,11 @@ func legendLines(d *widgetData, atCursor []float64, width, rows int, zoom bool) 
 		return a > b
 	})
 	var out []string
-	if zoom {
+	if o.zoom {
 		valW := 8
 		for _, e := range es {
 			if len(out) == rows-1 && len(es) > rows {
-				out = append(out, sMuted().Render(fmt.Sprintf("  … %d more series", len(es)-len(out))))
+				out = append(out, sMuted().Render(fmt.Sprintf(o.label("  … %d more series", "  … %d series más"), len(es)-len(out))))
 				break
 			}
 			name := trunc(e.name, max(8, width-valW-6))
@@ -296,9 +307,9 @@ func lastValue(pts []viz.Point) float64 {
 
 // ─── query value ─────────────────────────────────────────────────
 
-func queryValueLines(w *widget, d *widgetData, width, height int) []string {
+func (o renderOpts) queryValueLines(w *widget, d *widgetData, width, height int) []string {
 	if len(d.rows) == 0 {
-		return centered(sMuted().Render("No data"), width, height)
+		return centered(sMuted().Render(o.label("No data", "Sin datos")), width, height)
 	}
 	v := d.rows[0].value
 	text, unitText := queryValueText(w.Def, v, d.rows[0].unit)
@@ -316,6 +327,11 @@ func queryValueLines(w *widget, d *widgetData, width, height int) []string {
 		subParts = append(subParts, unitText)
 	}
 	if a := aggregatorOf(specs); a != "" {
+		if o.es {
+			if s, ok := map[string]string{"sum": "suma", "last": "último", "avg": "media", "min": "mín.", "max": "máx."}[a]; ok {
+				a = s
+			}
+		}
 		subParts = append(subParts, a)
 	}
 	sub := sMuted().Render(strings.Join(subParts, " "+gDot+" "))
@@ -429,9 +445,9 @@ func condColor(conds []condFormat, v float64) (lipglossColor, bool) {
 
 // ─── lists of values ─────────────────────────────────────────────
 
-func toplistLines(w *widget, d *widgetData, width, height int) []string {
+func (o renderOpts) toplistLines(w *widget, d *widgetData, width, height int) []string {
 	if len(d.rows) == 0 {
-		return centered(sMuted().Render("No data"), width, height)
+		return centered(sMuted().Render(o.label("No data", "Sin datos")), width, height)
 	}
 	maxV := 0.0
 	for _, r := range d.rows {
@@ -456,16 +472,16 @@ func toplistLines(w *widget, d *widgetData, width, height int) []string {
 		}
 		label := r.label
 		if label == "" {
-			label = "(all)"
+			label = o.label("(all)", "(todos)")
 		}
 		out = append(out, " "+fit(label, labelW)+" "+viz.HBar(math.Abs(r.value), maxV, barW, c)+" "+fitRight(viz.Format(r.value, r.unit), valW))
 	}
 	return out
 }
 
-func changeLines(w *widget, d *widgetData, width, height int) []string {
+func (o renderOpts) changeLines(w *widget, d *widgetData, width, height int) []string {
 	if len(d.rows) == 0 {
-		return centered(sMuted().Render("No data"), width, height)
+		return centered(sMuted().Render(o.label("No data", "Sin datos")), width, height)
 	}
 	increaseGood := true
 	if reqs := list(w.Def["requests"]); len(reqs) > 0 {
@@ -499,9 +515,9 @@ func changeLines(w *widget, d *widgetData, width, height int) []string {
 	return out
 }
 
-func hostmapLines(d *widgetData, width, height int) []string {
+func (o renderOpts) hostmapLines(d *widgetData, width, height int) []string {
 	if len(d.rows) == 0 {
-		return centered(sMuted().Render("No data"), width, height)
+		return centered(sMuted().Render(o.label("No data", "Sin datos")), width, height)
 	}
 	lo, hi := math.Inf(1), math.Inf(-1)
 	for _, r := range d.rows {
@@ -524,9 +540,9 @@ func hostmapLines(d *widgetData, width, height int) []string {
 	return append(out, sMuted().Render(fmt.Sprintf(" %d hosts · %s – %s", len(d.rows), viz.Format(lo, d.rows[0].unit), viz.Format(hi, d.rows[0].unit))))
 }
 
-func logLines(d *widgetData, width, height int) []string {
+func (o renderOpts) logLines(d *widgetData, width, height int) []string {
 	if len(d.logs) == 0 {
-		return centered(sMuted().Render("No logs"), width, height)
+		return centered(sMuted().Render(o.label("No logs", "Sin registros")), width, height)
 	}
 	var out []string
 	for _, l := range d.logs {
@@ -538,18 +554,18 @@ func logLines(d *widgetData, width, height int) []string {
 		if ts, err := time.Parse(time.RFC3339Nano, a.Timestamp); err == nil {
 			t = ts.Local().Format("15:04:05")
 		}
-		msg := strings.Join(strings.Fields(a.Message), " ")
+		msg := plainLine(recordMessage(a))
 		out = append(out, " "+sMuted().Render(t)+" "+fg(logStatusColor(a.Status)).Render("●")+" "+
 			fg(th.cyan).Render(trunc(a.Service, 14))+" "+trunc(msg, max(1, width-sw(t)-sw(trunc(a.Service, 14))-6)))
 	}
 	return out
 }
 
-func monitorSummaryLines(d *widgetData, width, height int) []string {
+func (o renderOpts) monitorSummaryLines(d *widgetData, width, height int) []string {
 	var parts []string
 	for _, s := range []string{"Alert", "Warn", "No Data", "OK"} {
 		if n := d.monSum[s]; n > 0 || s == "Alert" {
-			parts = append(parts, stateIcon(s)+" "+fmt.Sprintf("%d %s", n, s))
+			parts = append(parts, stateIcon(s)+" "+fmt.Sprintf("%d %s", n, stateLabel(s, o.es)))
 		}
 	}
 	out := []string{" " + strings.Join(parts, "   ")}

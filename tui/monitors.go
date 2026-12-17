@@ -123,15 +123,15 @@ type mutedMsg struct {
 func newMutePicker(ctx *appCtx, m datadog.Monitor) modal {
 	tomorrow9 := time.Date(now().Year(), now().Month(), now().Day()+1, 9, 0, 0, 0, time.Local)
 	items := []pickItem{
-		{label: "For 1 hour", value: "1h"},
-		{label: "For 4 hours", value: "4h"},
-		{label: "Until tomorrow 09:00", right: sMuted().Render(tomorrow9.Format("Mon 15:04")), value: "t9"},
-		{label: "For 1 day", value: "24h"},
-		{label: "For 1 week", value: "168h"},
-		{label: "Until I unmute it", value: "forever"},
+		{label: ctx.label("For 1 hour", "Una hora"), value: "1h"},
+		{label: ctx.label("For 4 hours", "Cuatro horas"), value: "4h"},
+		{label: ctx.label("Until tomorrow 09:00", "Hasta mañana a las 09:00"), right: sMuted().Render(tomorrow9.Format("Mon 15:04")), value: "t9"},
+		{label: ctx.label("For 1 day", "Un día"), value: "24h"},
+		{label: ctx.label("For 1 week", "Una semana"), value: "168h"},
+		{label: ctx.label("Until I unmute it", "Hasta que lo reactive"), value: "forever"},
 	}
 	api, id, name := ctx.api, m.ID, m.Name
-	p := newPickList("Mute «"+trunc(name, 40)+"»", items, false, func(v string) tea.Cmd {
+	p := newPickList(ctx.label("Mute «", "Silenciar «")+trunc(name, 40)+"»", items, false, func(v string) tea.Cmd {
 		return func() tea.Msg {
 			var end time.Time
 			what := "until you unmute it"
@@ -151,8 +151,8 @@ func newMutePicker(ctx *appCtx, m datadog.Monitor) modal {
 	return p
 }
 
-func readOnlyToast() tea.Cmd {
-	return toast("Read-only profile: muting is off (read_only in the profile, or DATADOG_READ_ONLY)", toastInfo)
+func (c *appCtx) readOnlyToast() tea.Cmd {
+	return toast(c.label("Read-only profile: muting is off (read_only in the profile, or DATADOG_READ_ONLY)", "Perfil de solo lectura · No se pueden silenciar ni reactivar monitores"), toastInfo)
 }
 
 func cmdUnmute(api API, id int64, downtimes []string) tea.Cmd {
@@ -172,6 +172,7 @@ func cmdUnmute(api API, id int64, downtimes []string) tea.Cmd {
 // ─── the list ────────────────────────────────────────────────────
 
 type monitorList struct {
+	hit     hitRows
 	ctx     *appCtx
 	mons    []datadog.Monitor
 	muted   map[int64][]string
@@ -181,7 +182,6 @@ type monitorList struct {
 
 	rows    []monRow
 	cur     int
-	scroll  int
 	folded  map[string]bool
 	filter  string
 	editing bool
@@ -316,6 +316,17 @@ func (l *monitorList) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return l, tea.Batch(toast(msg.what, toastOK), fetchMonitors(l.ctx.api))
 	case investigatedMsg:
 		return l, investigatedToast(msg)
+	case tea.MouseMsg:
+		if i, ok := l.hit.index(msg); ok && i < len(l.rows) {
+			old := l.cur
+			l.cur = i
+			if !l.editing && (old == i || l.rows[i].mon == nil) {
+				return l.Update(tea.KeyMsg{Type: tea.KeyEnter})
+			}
+		}
+		if k, ok := scrollKey(msg); ok && !l.editing {
+			return l.Update(k)
+		}
 	case tea.KeyMsg:
 		if l.editing {
 			switch msg.String() {
@@ -358,7 +369,7 @@ func (l *monitorList) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return l, push(newMonitorView(l.ctx, l.rows[l.cur].mon.ID))
 		case "m", "u":
 			if l.ctx.readOnly {
-				return l, readOnlyToast()
+				return l, l.ctx.readOnlyToast()
 			}
 			m := l.selected()
 			switch {
@@ -402,76 +413,116 @@ func factsOf(m datadog.Monitor, groups []datadog.MonitorGroup) monitorFacts {
 	return f
 }
 
+func monitorEntry(c *appCtx, m datadog.Monitor, muted bool) navEntry {
+	svc := serviceOf(m)
+	if svc == "" {
+		svc = monitorKind(m.Type)
+	}
+	mark := stateMark(m.OverallState)
+	if m.Priority != nil {
+		mark += " " + priorityLabel(m.Priority)
+	}
+	if muted {
+		mark += " " + secondary(c.label("muted", "silenciado"))
+	}
+	return navEntry{mark + " " + headline(svc), plainLine(m.Name)}
+}
+
 func (l *monitorList) View() string {
+	c, g := l.ctx, layoutDesk(l.w, l.h)
 	counts := map[string]int{}
-	for _, m := range l.mons {
-		counts[monitorState(m.OverallState)]++
-	}
-	var summary []string
-	for _, s := range []string{"Alert", "Warn", "No Data", "OK"} {
-		if counts[s] > 0 || s == "Alert" {
-			summary = append(summary, stateIcon(s)+" "+fmt.Sprintf("%d %s", counts[s], s))
-		}
-	}
 	muted := 0
-	for _, ids := range l.muted {
-		if len(ids) > 0 {
+	for _, m := range l.mons {
+		if !c.scope.matches(m.Tags) {
+			continue
+		}
+		counts[monitorState(m.OverallState)]++
+		if len(l.muted[m.ID]) > 0 {
 			muted++
 		}
 	}
-	if muted > 0 {
-		summary = append(summary, sMuted().Render(fmt.Sprintf("%d muted", muted)))
+	step := 2
+	if g.height >= 30 {
+		step = 3
 	}
-	left := " " + sBold().Render("Monitors") + "   " + strings.Join(summary, "   ")
-	filter := sMuted().Render("/ filter")
-	if l.editing || l.filter != "" {
-		filter = sAccent().Render("/ ") + l.filter
-		if l.editing {
-			filter += sAccent().Render("▏")
+	mutedLabel := c.label("muted", "silenciados")
+	if muted == 1 {
+		mutedLabel = c.label("muted", "silenciado")
+	}
+	rail := g.list(&l.hit, c.label("Monitors", "Monitores"), len(l.rows), l.cur, step, func(i int) navEntry {
+		row := l.rows[i]
+		if row.mon != nil {
+			return monitorEntry(c, *row.mon, len(l.muted[row.mon.ID]) > 0)
 		}
+		arrow := gOpen
+		if l.folded[row.group] && l.filter == "" {
+			arrow = gClosed
+		}
+		return navEntry{fg(stateColor(row.group)).Bold(true).Render(arrow + " " + c.state(row.group) + fmt.Sprintf("  %d", row.count)), ""}
+	}, secondary(fmt.Sprintf("%d %s", muted, mutedLabel)), secondary(c.label("Updated ", "Actualizado ")+c.ago(l.at)))
+	out := blank(g.first())
+	var states []string
+	for _, s := range []string{"Alert", "Warn", "No Data", "OK"} {
+		label := c.state(s)
+		if c.es && counts[s] != 1 && (s == "Alert" || s == "Warn") {
+			label += "s"
+		}
+		states = append(states, fg(stateColor(s)).Bold(true).Render(fmt.Sprintf("%d %s", counts[s], label)))
 	}
-	out := []string{spread(left, filter+" ", l.w), ""}
-	switch {
-	case l.loading && len(l.mons) == 0:
-		out = append(out, "  "+sMuted().Render(spinnerFrames[l.ctx.spin%len(spinnerFrames)]+" Loading monitors…"))
-	case l.err != nil && len(l.mons) == 0:
-		out = append(out, "  "+fg(th.red).Render("Couldn't load monitors: ")+l.err.Error())
+	out = append(out, strings.Join(states, "  "), deskSearch(c, l.filter, l.editing), rule(g.main))
+	if l.loading {
+		out = append(out, secondary(c.label("Loading monitors…", "Cargando monitores…")))
 	}
-	listH := l.h - len(out)
-	if l.cur < l.scroll {
-		l.scroll = l.cur
+	if l.err != nil {
+		out = append(out, fg(th.red).Render("△ "+plainLine(l.err.Error())))
 	}
-	if l.cur >= l.scroll+listH {
-		l.scroll = l.cur - listH + 1
+	if len(l.rows) == 0 && !l.loading && l.err == nil {
+		out = append(out, c.label("No matching monitors.", "Sin monitores para este filtro."))
 	}
-	terms := queryTerms(l.filter)
-	kindW, svcW := 8, min(18, max(8, l.w/10))
-	for i := l.scroll; i < len(l.rows) && i < l.scroll+listH; i++ {
-		r := l.rows[i]
-		var row string
-		if r.mon == nil {
-			arrow := gOpen
-			if l.folded[r.group] && len(terms) == 0 {
-				arrow = gClosed
+	if m := l.selected(); m != nil {
+		label := c.state(m.OverallState)
+		if len(l.muted[m.ID]) > 0 {
+			label += " · " + c.label("muted", "silenciado")
+		}
+		out = append(out, "", highlight(plainLine(m.Name), queryTerms(l.filter), sBold(), fg(th.cyan).Bold(true)), fg(stateColor(m.OverallState)).Render(label)+"  "+priorityLabel(m.Priority)+"  "+secondary(fmt.Sprintf("#%d · %s", m.ID, monitorKind(m.Type))))
+		out = append(out, "")
+		var indicators []navEntry
+		for _, key := range []string{"critical", "warning"} {
+			if val, ok := m.Options.Thresholds[key]; ok {
+				title := key
+				clr := th.red
+				if key == "warning" {
+					title = c.label("Warning", "Aviso")
+					clr = th.yellow
+				} else {
+					title = c.label("Critical", "Crítico")
+				}
+				indicators = append(indicators, navEntry{title, fg(clr).Bold(true).Render(fmt.Sprint(val))})
 			}
-			row = " " + sMuted().Render(arrow) + " " + fg(stateColor(r.group)).Bold(true).Render(r.group) + sMuted().Render(fmt.Sprintf("  %d", r.count))
-		} else {
-			m := r.mon
-			mute := "     "
-			if len(l.muted[m.ID]) > 0 {
-				mute = sMuted().Render("muted")
+		}
+		indicators = append(indicators, navEntry{c.label("Service", "Servicio"), fg(th.cyan).Render(orDash(serviceOf(*m)))}, navEntry{c.label("Team", "Equipo"), headline(orDash(tagValue(m.Tags, "team")))})
+		out = append(out, deskSummary(g.main, indicators...)...)
+		out = append(out, "", accentText(c.label("Query", "Consulta")), rule(g.main))
+		for _, line := range wrapPlain(plainLine(m.Query), g.main) {
+			out = append(out, fg(th.cyan).Render(line))
+		}
+		message := cleanMonitorMessage(m.Message, m.OverallState, m.Priority)
+		if message != "" {
+			out = append(out, "", accentText(c.label("Message", "Mensaje")), rule(g.main))
+			out = append(out, noteLines(message, g.main, max(1, g.height-len(out)))...)
+		}
+	} else if l.cur >= 0 && l.cur < len(l.rows) {
+		group := l.rows[l.cur].group
+		out = append(out, "", headline(c.state(group))+"  "+secondary(c.label("Enter to fold / expand", "Intro para plegar o desplegar")), "")
+		if !l.folded[group] || l.filter != "" {
+			for _, r := range l.rows {
+				if r.mon != nil && monitorState(r.mon.OverallState) == group {
+					out = append(out, stateMark(group)+" "+r.mon.Name)
+				}
 			}
-			nameW := max(10, l.w-kindW-svcW-24)
-			row = "   " + stateIcon(m.OverallState) + " " + priorityLabel(m.Priority) + " " +
-				fit(highlight(trunc(m.Name, nameW), terms, lipglossStyle(), fg(th.yellow).Bold(true)), nameW) + " " +
-				mute + " " + sMuted().Render(fit(monitorKind(m.Type), kindW)) + " " + fg(th.cyan).Render(fit(serviceOf(*m), svcW))
 		}
-		if i == l.cur {
-			row = paintBg(fg(th.accent).Render(gSel)+fit(row[1:], l.w-1), th.sel)
-		}
-		out = append(out, fit(row, l.w))
 	}
-	return frame(strings.Join(out, "\n"), l.w, l.h)
+	return g.body(rail, out)
 }
 
 func (l *monitorList) Hints() []hint {
@@ -554,7 +605,7 @@ func monitorChartData(api API, mc *monitorChart, tr timeRange, cols int) *widget
 		d.err = err
 		return d
 	}
-	pal := viz.Palette()
+	pal := uiSeries()
 	for i, s := range res.Series {
 		pts := make([]viz.Point, 0, len(s.Pointlist))
 		for _, p := range s.Pointlist {
@@ -609,14 +660,14 @@ func (v *monitorView) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return v, openURL(v.ctx.api.BrowseURL(fmt.Sprintf("/monitors/%d", v.id)))
 		case "m":
 			if v.ctx.readOnly {
-				return v, readOnlyToast()
+				return v, v.ctx.readOnlyToast()
 			}
 			if v.mon != nil {
 				return v, openModal(newMutePicker(v.ctx, *v.mon))
 			}
 		case "u":
 			if v.ctx.readOnly {
-				return v, readOnlyToast()
+				return v, v.ctx.readOnlyToast()
 			}
 			return v, cmdUnmute(v.ctx.api, v.id, v.muted)
 		case "C":
@@ -629,116 +680,98 @@ func (v *monitorView) Update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (v *monitorView) View() string {
+	c, g := v.ctx, layoutDesk(v.w, v.h)
 	if v.mon == nil {
-		switch {
-		case v.err != nil:
-			return frame("\n  "+fg(th.red).Render("Couldn't load the monitor: ")+v.err.Error(), v.w, v.h)
-		default:
-			return frame("\n  "+sMuted().Render(spinnerFrames[v.ctx.spin%len(spinnerFrames)]+" Loading monitor…"), v.w, v.h)
+		if v.err != nil {
+			return noData(g, "△ "+v.err.Error())
 		}
+		return noData(g, c.label("Loading monitor…", "Cargando monitor…"))
 	}
 	m := v.mon
 	st := monitorState(m.OverallState)
-	var out []string
-	title := " " + pill(st, stateColor(st)) + " " + sBold().Render(m.Name)
-	var meta []string
-	if p := priorityLabel(m.Priority); strings.TrimSpace(p) != "" {
-		meta = append(meta, p)
-	}
-	meta = append(meta, sMuted().Render(monitorKind(m.Type)), sMuted().Render(fmt.Sprintf("#%d", m.ID)))
+	status := stateMark(st) + " " + fg(stateColor(st)).Bold(true).Render(c.state(st)) + "  " + priorityLabel(m.Priority)
 	if len(v.muted) > 0 {
-		meta = append(meta, fg(th.yellow).Render("muted"))
+		status += " " + secondary(c.label("muted", "silenciado"))
 	}
-	if v.loading {
-		meta = append(meta, sMuted().Render(spinnerFrames[v.ctx.spin%len(spinnerFrames)]))
+	left := blank(g.first())
+	left = append(left, "  "+sectionTitle(c.label("Monitor", "Monitor")), "", "  "+status, "  "+secondary(fmt.Sprintf("#%d · %s", m.ID, monitorKind(m.Type))), "")
+	for _, name := range []string{"service", "team", "env"} {
+		value := tagValue(m.Tags, name)
+		if name == "service" {
+			value = serviceOf(*m)
+		}
+		if value != "" {
+			left = append(left, "  "+secondary(map[string]string{"service": c.label("Service", "Servicio"), "team": c.label("Team", "Equipo"), "env": c.label("Environment", "Entorno")}[name]), "  "+headline(value), "")
+		}
 	}
-	out = append(out, spread(title, strings.Join(meta, " "+sMuted().Render(gDot)+" ")+" ", v.w))
-	if len(m.Tags) > 0 {
-		out = append(out, " "+sMuted().Render(trunc(strings.Join(m.Tags, "  "), v.w-2)))
+	if len(v.groups) > 1 {
+		left = append(left, "  "+rule(g.rail-4))
+		left = append(left, v.groupLines(g.rail)...)
 	}
-	out = append(out, "")
-
-	// The chart of what it watches, thresholds included.
-	chartH := max(8, min(18, v.h*2/5))
+	var body []string
+	chartH := max(5, min(14, g.height/3))
 	switch {
 	case v.mc == nil:
-		out = append(out, "  "+sMuted().Render("This monitor type has no chart — o opens it in Datadog."))
+		body = append(body, secondary(c.label("No chart for this type · o opens Datadog", "Sin gráfica para este tipo · o abre Datadog")))
 	case v.chart == nil:
-		out = append(out, "  "+sMuted().Render("Loading the chart…"))
+		body = append(body, secondary(c.label("Loading chart…", "Cargando gráfica…")))
 	case v.chart.err != nil:
-		out = append(out, "  "+fg(th.red).Render("Chart: ")+trunc(v.chart.err.Error(), v.w-12))
+		body = append(body, fg(th.red).Render(plainLine(v.chart.err.Error())))
 	default:
 		var markers []viz.Marker
+		var captions []string
 		if v.mc.critical != nil {
-			markers = append(markers, viz.Marker{Value: *v.mc.critical, Color: th.red, Label: "critical"})
+			label := c.label("critical", "crítico")
+			markers = append(markers, viz.Marker{Value: *v.mc.critical, Color: th.red, Label: label})
+			captions = append(captions, fg(th.red).Render("╌ "+label+" "+viz.Format(*v.mc.critical, v.chart.unit)))
 		}
 		if v.mc.warning != nil {
-			markers = append(markers, viz.Marker{Value: *v.mc.warning, Color: th.yellow, Label: "warning"})
+			label := c.label("warning", "aviso")
+			markers = append(markers, viz.Marker{Value: *v.mc.warning, Color: th.yellow, Label: label})
+			captions = append(captions, fg(th.yellow).Render("╌ "+label+" "+viz.Format(*v.mc.warning, v.chart.unit)))
 		}
-		c := viz.Chart{Width: v.w - 3, Height: chartH, Series: v.chart.series, Kind: v.chart.kind, Style: v.ctx.style,
-			Unit: v.chart.unit, Markers: markers, FitMarkers: true, Cursor: -1, Axis: th.muted}
-		c.From, c.To = v.ctx.tr.bounds()
-		for _, l := range c.Render() {
-			out = append(out, "  "+l)
-		}
-		legend := ""
-		if v.mc.critical != nil {
-			legend += fg(th.red).Render("╌ critical "+viz.Format(*v.mc.critical, v.chart.unit)) + "   "
-		}
-		if v.mc.warning != nil {
-			legend += fg(th.yellow).Render("╌ warning "+viz.Format(*v.mc.warning, v.chart.unit)) + "   "
-		}
+		graph := viz.Chart{Width: g.main, Height: chartH, Series: v.chart.series, Kind: v.chart.kind, Style: c.style, Unit: v.chart.unit, Markers: markers, FitMarkers: true, Cursor: -1, Axis: th.muted}
+		graph.From, graph.To = c.tr.bounds()
+		body = append(body, graph.Render()...)
 		if v.mc.window != "" {
-			legend += sMuted().Render("evaluated over " + strings.TrimPrefix(v.mc.window, "last_"))
+			captions = append(captions, secondary(strings.TrimPrefix(v.mc.window, "last_")))
 		}
-		out = append(out, "  "+legend)
+		body = append(body, strings.Join(captions, "   "))
 	}
-	out = append(out, "")
-
-	// Details: groups on the right when wide, below otherwise.
-	left := v.detailLines(min(v.w-4, max(40, v.w*3/5)))
-	right := v.groupLines(max(30, v.w-len(left)-4))
-	if v.w >= 120 && len(v.groups) > 1 {
-		lw := v.w * 3 / 5
-		for i := 0; i < max(len(left), len(right)); i++ {
-			l, r := "", ""
-			if i < len(left) {
-				l = left[i]
-			}
-			if i < len(right) {
-				r = right[i]
-			}
-			out = append(out, fit(l, lw)+"  "+r)
-		}
-	} else {
-		out = append(out, left...)
-		if len(v.groups) > 1 {
-			out = append(out, "")
-			out = append(out, right...)
-		}
+	body = append(body, "")
+	body = append(body, v.detailLines(g.main)...)
+	if len(m.Tags) > 0 {
+		body = append(body, "", accentText(c.label("Tags", "Etiquetas")), rule(g.main))
+		body = append(body, wrapPlain(strings.Join(m.Tags, "   "), g.main)...)
 	}
-	if v.scroll > 0 {
-		head := min(3, len(out))
-		body := out[head:]
-		out = append(out[:head:head], body[min(v.scroll, max(0, len(body)-1)):]...)
+	if len(v.groups) > 1 && (g.rail == 0 || len(left) > g.height) {
+		body = append(body, v.groupLines(g.main)...)
 	}
-	return frame(strings.Join(out, "\n"), v.w, v.h)
+	out := blank(g.first())
+	out = append(out, headline(plainLine(m.Name)))
+	if g.rail == 0 {
+		out = append(out, status)
+	}
+	out = append(out, rule(g.main))
+	v.scroll = min(max(0, v.scroll), max(0, len(body)-max(1, g.height-len(out))))
+	out = append(out, body[v.scroll:]...)
+	return g.body(left, out)
 }
 
 func (v *monitorView) detailLines(width int) []string {
 	m := v.mon
 	var out []string
-	out = append(out, "  "+sBold().Render("Query"))
+	out = append(out, accentText(v.ctx.label("Query", "Consulta")), rule(width))
 	for _, l := range wrapPlain(m.Query, width-4) {
-		out = append(out, "    "+fg(th.cyan).Render(l))
+		out = append(out, fg(th.cyan).Render(l))
 	}
-	out = append(out, "", "  "+sBold().Render("Message"))
+	out = append(out, "", accentText(v.ctx.label("Message", "Mensaje")), rule(width))
 	msg := cleanMonitorMessage(m.Message, m.OverallState, m.Priority)
 	if msg == "" {
 		out = append(out, "    "+sMuted().Render("(none)"))
 	}
 	for _, l := range noteLines(msg, width-2, 40) {
-		out = append(out, "   "+l)
+		out = append(out, l)
 	}
 	return out
 }
@@ -846,7 +879,7 @@ func (v *monitorView) groupLines(width int) []string {
 		}
 		return gs[i].Name < gs[j].Name
 	})
-	out := []string{"  " + sBold().Render(fmt.Sprintf("Groups  %d", len(gs)))}
+	out := []string{"  " + sBold().Render(fmt.Sprintf("%s  %d", v.ctx.label("Groups", "Grupos"), len(gs)))}
 	for i, g := range gs {
 		if i == 30 {
 			out = append(out, sMuted().Render(fmt.Sprintf("    … %d more", len(gs)-30)))

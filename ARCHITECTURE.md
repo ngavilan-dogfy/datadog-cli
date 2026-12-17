@@ -169,9 +169,18 @@ a temp file, verifies the SHA-256 from `checksums.txt`, runs the new binary,
 and renames it over the old one (copy + `mv` on macOS, where rewriting a
 signed binary in place gets it killed).
 
-**The terminal decides the colors.** The UI paints with the terminal's own
-ANSI palette, so it follows the user's theme; only neutral surfaces are
-blended from the real background and foreground, queried once at startup.
+**One layout for all six tabs.** `tui/theme.go` selects a dark or light palette
+from the terminal background. `tui/desk.go` renders the common header, scope,
+separator and footer. Each screen gets the remaining height. Hit testing uses
+the same body offset, list positions and widths as rendering. The sidebar
+collapses on narrow terminals. Zoom uses the whole chart width. UI language
+is shared via `appCtx`, including the existing `incident_language` preference.
+
+**Dashboard previews are bounded.** `tui/dashlist.go` waits 180 ms after
+selection before requesting the definition. It ignores stale results and
+cancels superseded reads. The selected definition can be reused on Enter.
+Only the open dashboard requests widget data. Opening a dashboard directly
+does not fetch a preview for the hidden list.
 
 ## Runtime policy and incident workspace
 

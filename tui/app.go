@@ -14,6 +14,7 @@ import (
 	"github.com/ngavilan-dogfy/datadog-cli/viz"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 )
 
 // screen is one page of a tab: a list, a dashboard, a monitor…
@@ -171,7 +172,7 @@ var openURL = func(u string) tea.Cmd {
 // New builds the UI. Call Run to start it.
 func New(api API, opts Options) *Model {
 	ctx := &appCtx{api: api, site: opts.Site, profile: opts.Profile, tr: timeRange{span: time.Hour},
-		style: uiprefs.VizStyle(), update: opts.UpdateNotes, demo: opts.Demo, readOnly: opts.ReadOnly}
+		style: uiprefs.VizStyle(), update: opts.UpdateNotes, demo: opts.Demo, readOnly: opts.ReadOnly || opts.Demo}
 	ctx.scope, ctx.agent, ctx.keepHistory, ctx.onCall = opts.Scope, opts.Agent, opts.KeepHistory, opts.OnCall
 	ctx.es = opts.Language == "es" || opts.Language == "" && spanish()
 	ctx.readSaved()
@@ -226,7 +227,7 @@ func (m *Model) top() screen {
 	return t.stack[len(t.stack)-1]
 }
 
-func (m *Model) bodySize() (int, int) { return m.w, max(1, m.h-2) }
+func (m *Model) bodySize() (int, int) { return m.w, max(1, m.h-chromeRows) }
 
 func (m *Model) resizeAll() {
 	w, h := m.bodySize()
@@ -259,7 +260,20 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.toast = nil
 		}
 		return m, nil
+	case previewDue:
+		// A dashboard opened by ID or file hides the library. Don't start
+		// a second, unrelated read when its selection timer fires.
+		if l, ok := m.top().(*dashList); ok {
+			_, cmd := l.Update(msg)
+			return m, cmd
+		}
+		return m, nil
 	case pushMsg:
+		if l, ok := m.top().(*dashList); ok && l.cancel != nil {
+			l.cancel()
+			l.cancel = nil
+			l.gen++
+		}
 		t := m.tabs[m.active]
 		t.stack = append(t.stack, msg.s)
 		w, h := m.bodySize()
@@ -272,10 +286,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 				v.cancel()
 			}
 			t.stack = t.stack[:len(t.stack)-1]
+			if l, ok := m.top().(*dashList); ok && l.preview == nil {
+				l.previewID = ""
+				return m, l.selectPreview()
+			}
 		}
 		return m, nil
 	case openModalMsg:
 		m.modal = msg.m
+		if p, ok := m.modal.(*pickList); ok {
+			p.ctx = m.ctx
+		}
 		return m, nil
 	case closeModalMsg:
 		m.modal = nil
@@ -313,6 +334,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 			m.modal, cmd = m.modal.Update(msg)
 			return m, cmd
 		}
+		if msg.String() == "ctrl+k" {
+			return m, openModal(newPalette(m.ctx))
+		}
 		if cmd, ok := m.globalKey(msg); ok {
 			return m, cmd
 		}
@@ -321,6 +345,19 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		t.stack[len(t.stack)-1] = s
 		return m, cmd
 	case tea.MouseMsg:
+		if m.modal == nil && msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+			if msg.Y == 0 {
+				return m, openModal(newPalette(m.ctx))
+			}
+			if msg.Y == 1 {
+				return m, openModal(newRangePicker(m.ctx))
+			}
+		}
+		if m.modal != nil {
+			var cmd tea.Cmd
+			m.modal, cmd = m.modal.Update(msg)
+			return m, cmd
+		}
 		t := m.tabs[m.active]
 		s, cmd := t.stack[len(t.stack)-1].Update(msg)
 		t.stack[len(t.stack)-1] = s
@@ -385,6 +422,9 @@ func (m *Model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return tea.Quit, true
 	case "esc":
+		if v, ok := m.top().(*logsView); ok && v.detail {
+			return nil, false
+		}
 		if len(m.tabs[m.active].stack) > 1 {
 			if z, ok := m.top().(*dashView); ok && z.zoomed != nil {
 				return nil, false
@@ -399,9 +439,9 @@ func (m *Model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	case "W":
 		m.ctx.onCall = !m.ctx.onCall
 		if m.ctx.onCall {
-			return tea.Batch(m.activate(0), toast("On-call · priority alerts first", toastInfo)), true
+			return tea.Batch(m.activate(0), toast(m.ctx.label("On-call · priority alerts first", "Guardia · Alertas prioritarias primero"), toastInfo)), true
 		}
-		return toast("On-call off", toastInfo), true
+		return toast(m.ctx.label("On-call off", "Guardia desactivada"), toastInfo), true
 	case "H":
 		if _, dash := m.top().(*dashView); !dash {
 			return openModal(m.queryPicker()), true
@@ -424,8 +464,8 @@ func (m *Model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		return m.activate((m.active - 1 + len(m.tabs)) % len(m.tabs)), true
 	case "?":
-		return openModal(newHelp(m.top().Hints())), true
-	case ":", "ctrl+k":
+		return openModal(newHelp(m.ctx, m.viewHints())), true
+	case ":":
 		return openModal(newPalette(m.ctx)), true
 	case "t":
 		return openModal(newRangePicker(m.ctx)), true
@@ -437,7 +477,7 @@ func (m *Model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 		}
 		name := map[viz.Style]string{viz.Braille: "braille", viz.Blocks: "blocks"}[m.ctx.style]
 		_ = uiprefs.SetChartStyle(name)
-		return tea.Batch(toast("Charts: "+name, toastInfo), func() tea.Msg { return rangeChangedMsg{} }), true
+		return tea.Batch(toast(m.ctx.label("Charts: ", "Gráficas · ")+name, toastInfo), func() tea.Msg { return rangeChangedMsg{} }), true
 	}
 	return nil, false
 }
@@ -446,82 +486,12 @@ func (m *Model) View() string {
 	if m.w == 0 || m.h == 0 {
 		return ""
 	}
+	_, height := m.bodySize()
 	body := m.top().View()
 	if m.modal != nil {
-		body = overlay(body, m.modal.View(m.w, m.h-2), m.w, m.h-2)
+		body = overlay(body, m.modal.View(m.w, height), m.w, height)
 	}
-	return m.header() + "\n" + frame(body, m.w, m.h-2) + "\n" + m.footer()
-}
-
-func (m *Model) header() string {
-	if v, ok := m.top().(*incidentView); ok {
-		return v.banner(m.w)
-	}
-	left := " " + pill("datadog", th.accent)
-	if m.ctx.demo {
-		left += " " + pill("DEMO", th.yellow)
-	}
-	if m.ctx.onCall {
-		left += " " + pill("ON CALL", th.yellow)
-	}
-	for i, t := range m.tabs {
-		if m.w < 105 && i != m.active {
-			continue
-		}
-		label := string(rune('1'+i)) + " " + t.name
-		if i == m.active {
-			left += " " + fg(th.accent).Bold(true).Render(label)
-		} else {
-			left += " " + sMuted().Render(label)
-		}
-	}
-	if m.w < 105 {
-		left += " " + sMuted().Render("1–6")
-	}
-	if scope := m.ctx.scope.query(); scope != "" {
-		left += " " + fg(th.cyan).Render(scope)
-	}
-	var crumbs []string
-	for _, s := range m.tabs[m.active].stack[1:] {
-		crumbs = append(crumbs, s.Title())
-	}
-	if len(crumbs) > 0 {
-		left += sMuted().Render("  " + gArrow + " " + strings.Join(crumbs, " "+gArrow+" "))
-	}
-	right := fg(th.cyan).Render(m.ctx.tr.label())
-	if m.w >= 115 {
-		right += sMuted().Render("  " + m.ctx.site + " ")
-	}
-	return paintBg(spread(left, right, m.w), th.surface)
-}
-
-func (m *Model) footer() string {
-	if v, ok := m.top().(*incidentView); ok {
-		return v.shortcuts(m.w, m.toast)
-	}
-	var parts []string
-	for _, h := range m.top().Hints() {
-		parts = append(parts, sAccent().Render(h.key)+" "+sMuted().Render(h.label))
-	}
-	if !m.typing() { // while typing, these letters go to the input
-		parts = append(parts, sAccent().Render("t")+" "+sMuted().Render("time"), sAccent().Render(":")+" "+sMuted().Render("jump"), sAccent().Render("?")+" "+sMuted().Render("help"))
-	}
-	left := " " + strings.Join(parts, "  ")
-	right := ""
-	switch {
-	case m.toast != nil:
-		c := th.muted
-		switch m.toast.kind {
-		case toastOK:
-			c = th.green
-		case toastErr:
-			c = th.red
-		}
-		right = fg(c).Render(trunc(m.toast.text, m.w/2)) + " "
-	case m.ctx.update != "":
-		right = fg(th.yellow).Render(m.ctx.update+" available · datadog update") + " "
-	}
-	return spread(left, right, m.w)
+	return frame(strings.Join([]string{m.header(), m.scopeBar(), surface(rule(m.w), m.w, th.bg), frame(body, m.w, height), m.footer()}, "\n"), m.w, m.h)
 }
 
 // overlay centers a box over the body.
@@ -539,7 +509,7 @@ func overlay(body, box string, w, h int) string {
 		if y >= len(bl) {
 			break
 		}
-		bl[y] = fit(strings.Repeat(" ", left)+fit(l, bw), w)
+		bl[y] = fit(ansi.Cut(bl[y], 0, left)+fit(l, bw)+ansi.Cut(bl[y], left+bw, w), w)
 	}
 	return strings.Join(bl, "\n")
 }

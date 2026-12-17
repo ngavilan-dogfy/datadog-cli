@@ -7,64 +7,20 @@ import (
 	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
-// Keep colour, keyboard and pointer affordances in the same terminal grid.
-// The rest of the app continues to use the user's terminal palette.
-type deskColors struct{ bg, bar, ink, muted, rule, accent, hot, mint lipgloss.Color }
-
-func incidentColors() deskColors {
-	if th.dark {
-		return deskColors{"#121420", "#2e254c", "#e9e9fa", "#b1b8d2", "#42455d", "#bda8ff", "#ff977e", "#6ddcc8"}
-	}
-	return deskColors{"#f8f9ff", "#ece5fc", "#222338", "#525976", "#c7cbe1", "#5834ad", "#a23821", "#006c70"}
-}
 func (v *incidentView) tr(en, es string) string {
 	if v.ctx.es {
 		return es
 	}
 	return en
 }
-func (v *incidentView) banner(w int) string {
-	p := incidentColors()
-	left := "  " + fg(p.accent).Bold(true).Render("❯_ datadog  /  "+v.tr("Incident", "Incidente"))
-	if v.ctx.onCall {
-		left += "   " + fg(p.hot).Render(v.tr("ON CALL", "GUARDIA"))
-	}
-	right := v.ctx.site
-	if v.ctx.demo {
-		right = "DEMO · " + v.tr("simulated data", "datos simulados")
-	}
-	if w < 62 && v.ctx.demo {
-		right = "DEMO"
-	}
-	return paintBg(spread(left, fg(p.muted).Render(right)+"  ", w), p.bar)
-}
-func (v *incidentView) shortcuts(w int, msg *toastMsg) string {
-	p := incidentColors()
-	hints := []hint{{"↑↓", v.tr("service", "servicio")}, {"1–3", v.tr("view", "vista")}, {"Esc", v.tr("Now", "volver")}, {"b", v.tr("compare", "comparar")}, {"s", v.tr("split", "dividir")}, {"F", v.tr("filters", "filtros")}, {"?", v.tr("help", "ayuda")}, {"T", v.tr("trace", "traza")}, {"r", v.tr("refresh", "recargar")}, {"q", v.tr("quit", "salir")}}
-	var line string
-	for _, h := range hints {
-		next := "  " + fg(p.accent).Bold(true).Render(h.key) + " " + fg(p.muted).Render(h.label)
-		if sw(line)+sw(next) > w-1 {
-			continue
-		}
-		line += next
-	}
-	if msg != nil {
-		line = "  " + fg(p.accent).Render(msg.text)
-	}
-	return paintBg(fit(line, w), p.bar)
-}
 
 type deskGrid struct{ rail, height, pad, item, first, count, chart, tab, stats int }
 
 func (v *incidentView) grid() deskGrid {
-	g := deskGrid{height: max(1, v.h-2), item: 3, chart: 3, pad: 1}
-	if v.w >= 56 {
-		g.rail = min(40, max(18, v.w*29/100))
-	}
+	g := deskGrid{height: max(1, v.h), item: 3, chart: 3, pad: 1}
+	g.rail = layoutDesk(v.w, v.h).rail
 	if g.height < 20 {
 		g.item = 2
 		g.chart = 2
@@ -125,7 +81,7 @@ func (v *incidentView) handlePointer(m tea.MouseMsg) tea.Cmd {
 	if m.Button != tea.MouseButtonLeft {
 		return nil
 	}
-	y := m.Y - 3
+	y := m.Y - bodyTop
 	if m.X < g.rail {
 		offset := y - g.pad - 1
 		if offset >= 0 && offset < g.count*g.item {
@@ -404,7 +360,7 @@ func (v *incidentView) View() string {
 	if v.w < 1 || v.h < 1 {
 		return ""
 	}
-	g, p := v.grid(), incidentColors()
+	g, p := v.grid(), deskTheme()
 	d := v.detail
 	if d == nil {
 		d = &evidence{}
@@ -541,7 +497,7 @@ func (v *incidentView) View() string {
 		}
 		put(g.height-1, status)
 	}
-	lines := []string{v.scopeLine(d, svc, p), paintBg(fg(p.rule).Render(strings.Repeat(gRule, v.w)), p.bg)}
+	lines := make([]string, 0, len(pane))
 	for i, line := range pane {
 		lines = append(lines, rail[i]+border+paintBg(fit(strings.Repeat(" ", g.pad)+fit(line, width), right), p.bg))
 	}

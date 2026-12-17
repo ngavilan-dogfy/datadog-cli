@@ -9,21 +9,16 @@ import (
 	"github.com/muesli/termenv"
 )
 
-// The TUI paints with the terminal's own ANSI palette (colors 1-8) so it
-// inherits whatever theme the user runs — gruvbox, solarized, catppuccin...
-// Only the neutral surfaces (bars, selection, rules) need shades the ANSI
-// palette doesn't have; those are blended from the terminal's real background
-// and foreground, queried once at startup via OSC 10/11.
-
+// Shared by every TUI screen. Select light or dark from the terminal.
 type palette struct {
 	dark bool
 
-	bg      lipgloss.TerminalColor // terminal background (pill text)
+	bg      lipgloss.TerminalColor // content background
 	surface lipgloss.TerminalColor // header/footer bars, widget titles
 	sel     lipgloss.TerminalColor // selected row, focused widget
 	faint   lipgloss.TerminalColor // rules, borders
 	muted   lipgloss.TerminalColor // secondary text
-	text    lipgloss.TerminalColor // body text (terminal default)
+	text    lipgloss.TerminalColor // body text
 
 	accent  lipgloss.TerminalColor
 	red     lipgloss.TerminalColor
@@ -37,57 +32,37 @@ type palette struct {
 // th is the active palette. Tests get the deterministic fallback.
 var th = fallbackPalette()
 
-func fallbackPalette() palette {
-	return palette{
-		dark:    true,
-		bg:      lipgloss.Color("#282828"),
-		surface: lipgloss.Color("#32302f"),
-		sel:     lipgloss.Color("#3c3836"),
-		faint:   lipgloss.Color("#595048"),
-		muted:   lipgloss.Color("8"),
-		text:    lipgloss.NoColor{},
-		accent:  lipgloss.Color("5"),
-		red:     lipgloss.Color("1"),
-		green:   lipgloss.Color("2"),
-		yellow:  lipgloss.Color("3"),
-		blue:    lipgloss.Color("4"),
-		magenta: lipgloss.Color("5"),
-		cyan:    lipgloss.Color("6"),
+// A single set of semantic colours for the shell, screens, charts and dialogs.
+type deskColors struct{ bg, bar, ink, muted, rule, accent, hot, mint lipgloss.Color }
+
+func deskTheme() deskColors { return colorsFor(th.dark) }
+func colorsFor(dark bool) deskColors {
+	if dark {
+		return deskColors{"#121420", "#2e254c", "#e9e9fa", "#b1b8d2", "#42455d", "#bda8ff", "#ff977e", "#6ddcc8"}
 	}
+	return deskColors{"#f8f9ff", "#ece5fc", "#222338", "#525976", "#c7cbe1", "#5834ad", "#a23821", "#006c70"}
 }
 
-// initTheme queries the terminal colors. Must run before Bubble Tea takes
-// over stdin, otherwise the OSC replies are swallowed as key presses.
+func fallbackPalette() palette { return paletteFor(true) }
+func paletteFor(dark bool) palette {
+	p := colorsFor(dark)
+	a := palette{dark: dark, bg: p.bg, surface: p.bar, sel: p.bar, faint: p.rule, muted: p.muted, text: p.ink, accent: p.accent, red: p.hot, green: p.mint, cyan: p.mint, magenta: p.accent, blue: lipgloss.Color("#93bfff"), yellow: lipgloss.Color("#ffce78")}
+	if !dark {
+		a.blue = lipgloss.Color("#215ab4")
+		a.yellow = lipgloss.Color("#955705")
+	}
+	return a
+}
+
 func initTheme() {
 	if os.Getenv("NO_COLOR") != "" {
 		return
 	}
 	out := termenv.NewOutput(os.Stdout)
-	bg, okBg := rgbOf(out.BackgroundColor())
-	if !okBg {
-		return
+	if bg, ok := rgbOf(out.BackgroundColor()); ok {
+		_, _, l := bg.Hcl()
+		th = paletteFor(l < .5)
 	}
-	fg, okFg := rgbOf(out.ForegroundColor())
-	_, _, l := bg.Hcl()
-	dark := l < 0.5
-	if !okFg {
-		if dark {
-			fg, _ = colorful.Hex("#d4d4d4")
-		} else {
-			fg, _ = colorful.Hex("#303030")
-		}
-	}
-	mix := func(t float64) lipgloss.Color {
-		return lipgloss.Color(bg.BlendLab(fg, t).Clamped().Hex())
-	}
-	p := fallbackPalette()
-	p.dark = dark
-	p.bg = lipgloss.Color(bg.Hex())
-	p.surface = mix(0.07)
-	p.sel = mix(0.13)
-	p.faint = mix(0.30)
-	p.muted = mix(0.55)
-	th = p
 }
 
 func rgbOf(c termenv.Color) (colorful.Color, bool) {
@@ -109,14 +84,9 @@ func fg(c lipgloss.TerminalColor) lipgloss.Style { return lipgloss.NewStyle().Fo
 func sMuted() lipgloss.Style  { return fg(th.muted) }
 func sFaint() lipgloss.Style  { return fg(th.faint) }
 func sAccent() lipgloss.Style { return fg(th.accent) }
-func sBold() lipgloss.Style   { return lipgloss.NewStyle().Bold(true) }
+func sBold() lipgloss.Style   { return fg(th.text).Bold(true) }
 
 func lipglossStyle() lipgloss.Style { return lipgloss.NewStyle() }
-
-// pill renders a compact colored label: dark text on a colored background.
-func pill(text string, bg lipgloss.TerminalColor) string {
-	return lipgloss.NewStyle().Foreground(th.bg).Background(bg).Bold(true).Padding(0, 1).Render(text)
-}
 
 // ─── glyphs ──────────────────────────────────────────────────────
 //

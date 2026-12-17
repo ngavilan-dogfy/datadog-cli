@@ -15,6 +15,8 @@ import (
 // dashView shows one dashboard: widgets laid out like in Datadog, data
 // fetched for what's on screen, a focused widget you can zoom into.
 type dashView struct {
+	hit        hitRows
+	preloaded  *dashboard
 	cancel     context.CancelFunc
 	requestAPI API
 	generation int
@@ -76,6 +78,10 @@ func (v *dashView) Title() string { return v.title }
 
 func (v *dashView) Init() tea.Cmd {
 	api, id := v.ctx.api, v.id
+	if doc := v.preloaded; doc != nil {
+		v.preloaded = nil
+		return tea.Batch(func() tea.Msg { return dashLoadedMsg{id: id, dash: doc} }, v.tick())
+	}
 	if v.file != "" {
 		if st, err := os.Stat(v.file); err == nil {
 			v.fileMod = st.ModTime()
@@ -127,13 +133,25 @@ func (v *dashView) SetSize(w, h int) {
 	v.relayout()
 }
 
+// Keep the full grid on narrow terminals and while inspecting a chart.
+func (v *dashView) gridDesk(zoom bool) desk {
+	g := layoutDesk(v.w, v.h)
+	g.pad = 0
+	if v.w < 110 || zoom {
+		g.resize(0)
+	} else {
+		g.resize(min(34, v.w/4))
+	}
+	return g
+}
 func (v *dashView) bodyHeight() int { return max(1, v.h-2) } // header + tvars line
 
 func (v *dashView) relayout() {
 	if v.dash == nil || v.w <= 0 {
 		return
 	}
-	v.height = layoutWidgets(v.dash.Widgets, 1, 0, v.w-2, v.density)
+	g := v.gridDesk(false)
+	v.height = layoutWidgets(v.dash.Widgets, 1, 0, max(1, g.main-2), v.density)
 	v.cache = map[*widget]cachedRender{}
 	v.clampScroll()
 }
@@ -311,6 +329,33 @@ func (v *dashView) Update(msg tea.Msg) (screen, tea.Cmd) {
 	case tea.KeyMsg:
 		return v.key(msg)
 	case tea.MouseMsg:
+		if v.zoomed == nil && v.dash != nil {
+			if i, ok := v.hit.index(msg); ok && i < len(v.widgets()) {
+				if v.focus == i {
+					return v.key(tea.KeyMsg{Type: tea.KeyEnter})
+				}
+				v.focus = i
+				v.ensureVisible()
+				return v, v.fetchVisible(false)
+			}
+			if msg.Action == tea.MouseActionPress && msg.Button == tea.MouseButtonLeft {
+				g := v.gridDesk(v.zoomed != nil)
+				x, y := msg.X-g.rail-boolInt(g.rail > 0), msg.Y-bodyTop-2+v.scroll
+				for i, w := range v.widgets() {
+					height := w.h
+					if w.Type == "group" {
+						height = 1
+					}
+					if x >= w.x && x < w.x+w.w && y >= w.y && y < w.y+height {
+						if v.focus == i {
+							return v.key(tea.KeyMsg{Type: tea.KeyEnter})
+						}
+						v.focus = i
+						return v, nil
+					}
+				}
+			}
+		}
 		if msg.Action == tea.MouseActionPress {
 			switch msg.Button {
 			case tea.MouseButtonWheelDown:
@@ -543,7 +588,11 @@ func (v *dashView) focusOnScreen() {
 
 func (v *dashView) render(w *widget, width, height int, focused bool) []string {
 	d := v.data[w]
-	key := fmt.Sprintf("%d|%d|%v|%v|%d|%v", width, height, focused, v.loading[w], v.ctx.spin, v.ctx.style)
+	spin := 0
+	if v.loading[w] {
+		spin = v.ctx.spin
+	}
+	key := fmt.Sprintf("%d|%d|%v|%v|%d|%v", width, height, focused, v.loading[w], spin, v.ctx.style)
 	if d != nil {
 		key += "|" + d.at.String()
 	}
@@ -553,21 +602,22 @@ func (v *dashView) render(w *widget, width, height int, focused bool) []string {
 	if c, ok := v.cache[w]; ok && c.key == key {
 		return c.lines
 	}
-	lines := renderWidget(w, d, v.loading[w], width, height, renderOpts{focused: focused, style: v.ctx.style, spin: v.ctx.spin, cursor: -1})
+	lines := renderWidget(w, d, v.loading[w], width, height, renderOpts{es: v.ctx.es, focused: focused, style: v.ctx.style, spin: v.ctx.spin, cursor: -1})
 	v.cache[w] = cachedRender{key: key, lines: lines}
 	return lines
 }
 
 func (v *dashView) View() string {
 	if v.err != nil {
-		return frame("\n  "+fg(th.red).Render("Couldn't load the dashboard: ")+v.err.Error(), v.w, v.h)
+		return noData(layoutDesk(v.w, v.h), v.ctx.label("Could not load dashboard · ", "No se pudo cargar el panel · ")+plainLine(v.err.Error()))
 	}
 	if v.dash == nil {
-		return frame("\n  "+sMuted().Render(spinnerFrames[v.ctx.spin%len(spinnerFrames)]+" Loading "+v.title+"…"), v.w, v.h)
+		return noData(layoutDesk(v.w, v.h), spinnerFrames[v.ctx.spin%len(spinnerFrames)]+v.ctx.label(" Loading ", " Cargando ")+v.title+"…")
 	}
-	header := v.headerLine()
+	g := v.gridDesk(v.zoomed != nil)
+	header := v.headerLine(g.main)
 	if v.zoomed != nil {
-		return header + "\n" + v.zoomView()
+		return g.body(nil, strings.Split(header+"\n"+v.zoomView(), "\n"))
 	}
 	bh := v.bodyHeight()
 	type seg struct {
@@ -611,12 +661,23 @@ func (v *dashView) View() string {
 			b.WriteString(s.lines[i])
 			col += sw(s.lines[i])
 		}
-		out = append(out, fit(b.String(), v.w))
+		out = append(out, fit(b.String(), g.main))
 	}
-	return header + "\n" + strings.Join(out, "\n")
+	ws := v.widgets()
+	rail := g.list(&v.hit, "Widgets", len(ws), v.focus, 2, func(i int) navEntry {
+		w := ws[i]
+		name := widgetName(w, v.ctx)
+		style := fg(th.text)
+		if w.Type == "group" {
+			style = sAccent().Bold(true)
+			name = "▸ " + name
+		}
+		return navEntry{style.Render(name), widgetKind(w, v.ctx)}
+	}, sectionTitle(v.ctx.label("Selection", "Selección")), secondary(v.ctx.label("Enter to inspect", "Intro para abrir")))
+	return g.body(rail, append(strings.Split(header, "\n"), out...))
 }
 
-func (v *dashView) headerLine() string {
+func (v *dashView) headerLine(width int) string {
 	left := ""
 	var chips []string
 	if v.dash != nil {
@@ -636,9 +697,9 @@ func (v *dashView) headerLine() string {
 	}
 	right := ""
 	if n := len(v.loading); n > 0 {
-		right = sMuted().Render(fmt.Sprintf("%s %d loading  ", spinnerFrames[v.ctx.spin%len(spinnerFrames)], n))
+		right = secondary(fmt.Sprintf("%s %d "+v.ctx.label("loading", "cargando")+"  ", spinnerFrames[v.ctx.spin%len(spinnerFrames)], n))
 	} else if !v.lastRef.IsZero() {
-		right = sMuted().Render("updated " + age(v.lastRef) + "  ")
+		right = secondary(v.ctx.label("updated ", "actualizado ") + v.ctx.ago(v.lastRef) + "  ")
 	}
 	if v.height > v.bodyHeight() {
 		right += sMuted().Render(fmt.Sprintf("%d%% ", 100*min(v.scroll+v.bodyHeight(), v.height)/max(1, v.height)))
@@ -646,16 +707,19 @@ func (v *dashView) headerLine() string {
 	if right != "" {
 		right = "   " + right
 	}
-	return spread(left, right, v.w) + "\n" + fit(sFaint().Render(strings.Repeat(gRule, v.w)), v.w)
+	if left == "" {
+		left = " " + accentText(v.title)
+	}
+	return spread(left, right, width) + "\n" + rule(width)
 }
 
 func (v *dashView) zoomView() string {
 	w := v.zoomed
 	bh := v.bodyHeight()
-	queryLines := zoomQueries(w, v.dash.TVars, v.w)
+	queryLines := v.zoomQueries(w, v.dash.TVars, v.w)
 	chartH := max(6, bh-len(queryLines))
 	lines := renderWidget(w, v.data[w], v.loading[w], v.w-2, chartH,
-		renderOpts{focused: true, style: v.ctx.style, spin: v.ctx.spin, zoom: true, cursor: v.cursor})
+		renderOpts{es: v.ctx.es, focused: true, style: v.ctx.style, spin: v.ctx.spin, zoom: true, cursor: v.cursor})
 	var out []string
 	for _, l := range lines {
 		out = append(out, " "+l)
@@ -665,7 +729,7 @@ func (v *dashView) zoomView() string {
 }
 
 // zoomQueries lists the widget's queries under the zoomed chart.
-func zoomQueries(w *widget, tvars []tvar, width int) []string {
+func (v *dashView) zoomQueries(w *widget, tvars []tvar, width int) []string {
 	specs := widgetRequests(w.Def, tvars)
 	var out []string
 	for _, s := range specs {
@@ -688,7 +752,7 @@ func zoomQueries(w *widget, tvars []tvar, width int) []string {
 		}
 	}
 	if len(out) > 5 {
-		out = append(out[:4], sMuted().Render(fmt.Sprintf("  … %d more", len(out)-4)))
+		out = append(out[:4], sMuted().Render(fmt.Sprintf(v.ctx.label("  … %d more", "  … %d más"), len(out)-4)))
 	}
 	if len(out) > 0 {
 		out = append([]string{""}, out...)

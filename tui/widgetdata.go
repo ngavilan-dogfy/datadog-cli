@@ -205,7 +205,7 @@ func fetchTimeseries(api API, def map[string]any, tvars []tvar, from, to int64, 
 		return d
 	}
 	d.kind = kindOf(specs[0].display)
-	pal := viz.Palette()
+	pal := uiSeries()
 	var failures []string
 	for _, spec := range specs {
 		res, err := api.QueryTimeseries(datadog.FormulaRequest{From: from, To: to, Interval: intervalFor(from, to, cols), Queries: spec.queries, Formulas: spec.formulas})

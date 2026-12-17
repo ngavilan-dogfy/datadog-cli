@@ -86,9 +86,11 @@ claim. **Never change anything in Datadog without an explicit yes.**
   and 2 means degraded. Treat missing data as unknown. Do not retry writes.
 - Incident hand-offs, dependencies and costs are covered in
   `references/operations.md`. The TUI supports `--agent codex` and
-  opens the incident workspace by default. Use `--lang es` for Spanish, `--tab now`
-  for the classic overview, and `--demo` for simulated data. In Incident,
-  1/2/3 select changes, logs and traces. Esc returns to Now.
+  opens the incident workspace by default. Use `--lang es` for Spanish across
+  all six tabs, `--tab now` for the overview, and `--demo` for simulated data.
+  Ctrl+K switches views, even in a query. Click the title for navigation or
+  the time row for a range. In Incident, 1/2/3 select changes, logs and
+  traces. Esc returns to Now.
   Keep sensitive log contents out of prompts and tickets.
 
 ## 2. Start here

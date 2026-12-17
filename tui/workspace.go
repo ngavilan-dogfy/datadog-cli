@@ -140,7 +140,7 @@ func (c *appCtx) save() {
 func (c *appCtx) remember(kind, q string, fav bool) string {
 	it := savedQuery{kind, q}
 	if q == "" {
-		return "Run a query first"
+		return c.label("Run a query first", "Ejecuta una consulta primero")
 	}
 	list := &c.saved.Recent
 	if fav {
@@ -151,7 +151,7 @@ func (c *appCtx) remember(kind, q string, fav bool) string {
 			*list = append((*list)[:i], (*list)[i+1:]...)
 			if fav {
 				c.save()
-				return "Favorite removed"
+				return c.label("Favorite removed", "Favorito eliminado")
 			}
 			break
 		}
@@ -163,7 +163,7 @@ func (c *appCtx) remember(kind, q string, fav bool) string {
 	if fav || c.keepHistory {
 		c.save()
 	}
-	return "Favorite saved"
+	return c.label("Favorite saved", "Favorito guardado")
 }
 func (m *Model) queryPicker() modal {
 	var items []pickItem
@@ -171,13 +171,13 @@ func (m *Model) queryPicker() modal {
 	for _, xs := range []struct {
 		tag string
 		v   []savedQuery
-	}{{"★", m.ctx.saved.Favorites}, {"recent", m.ctx.saved.Recent}} {
+	}{{"★", m.ctx.saved.Favorites}, {m.ctx.label("recent", "reciente"), m.ctx.saved.Recent}} {
 		for _, q := range xs.v {
 			items = append(items, pickItem{label: q.Query, right: xs.tag + " · " + q.Kind, value: fmt.Sprint(len(list))})
 			list = append(list, q)
 		}
 	}
-	return newPickList("Favorites & recent queries", items, false, func(k string) tea.Cmd {
+	return newPickList(m.ctx.label("Favorites & recent queries", "Favoritos y consultas recientes"), items, false, func(k string) tea.Cmd {
 		n := int(parseInt64(k))
 		if n < 0 || n >= len(list) {
 			return nil
@@ -186,7 +186,7 @@ func (m *Model) queryPicker() modal {
 	})
 }
 func (m *Model) filterPicker() modal {
-	items := []pickItem{{label: "Clear scope", value: "*"}}
+	items := []pickItem{{label: m.ctx.label("Clear scope", "Quitar filtros"), value: "*"}}
 	seen := map[string]bool{}
 	monitors := m.ctx.monitors
 	if len(monitors) == 0 {
@@ -201,7 +201,7 @@ func (m *Model) filterPicker() modal {
 			}
 		}
 	}
-	return newPickList("Scope · service:api env:prod team:web", items, true, func(s string) tea.Cmd {
+	return newPickList(m.ctx.label("Scope", "Filtros")+" · service:api env:prod team:web", items, true, func(s string) tea.Cmd {
 		filter := m.ctx.scope
 		if s == "*" {
 			filter = Scope{}
@@ -246,6 +246,15 @@ func (m *Model) activate(i int) tea.Cmd {
 	}
 	if m.active != i {
 		switch v := m.top().(type) {
+		case *dashList:
+			if v.cancel != nil {
+				v.cancel()
+				v.cancel = nil
+			}
+			if v.preview == nil {
+				v.gen++
+				v.previewID = ""
+			}
 		case *metricsView:
 			if v.suggestCancel != nil {
 				v.suggestCancel()
@@ -296,6 +305,8 @@ func (m *Model) activate(i int) tea.Cmd {
 		return tea.Batch(cmds...)
 	}
 	switch v := m.top().(type) {
+	case *dashList:
+		return v.selectPreview()
 	case *home:
 		if v.data == nil || now().Sub(v.data.at) > time.Minute {
 			return v.load()

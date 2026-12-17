@@ -19,6 +19,7 @@ import (
 // changed recently. Everything loads in parallel; enter opens the monitor.
 
 type home struct {
+	hit     hitRows
 	cancel  context.CancelFunc
 	gen     int
 	ctx     *appCtx
@@ -156,6 +157,14 @@ func (h *home) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 	case investigatedMsg:
 		return h, investigatedToast(msg)
+	case tea.MouseMsg:
+		if idx, ok := h.hit.index(msg); ok {
+			h.cur = idx
+			return h, nil
+		}
+		if key, ok := scrollKey(msg); ok {
+			return h.Update(key)
+		}
 	case tea.KeyMsg:
 		att := h.attention()
 		switch msg.String() {
@@ -168,6 +177,9 @@ func (h *home) Update(msg tea.Msg) (screen, tea.Cmd) {
 				return h, push(newMonitorView(h.ctx, att[h.cur].ID))
 			}
 		case "m":
+			if h.ctx.readOnly {
+				return h, h.ctx.readOnlyToast()
+			}
 			if h.cur >= 0 && h.cur < len(att) {
 				return h, openModal(newMutePicker(h.ctx, att[h.cur]))
 			}
@@ -186,166 +198,127 @@ func (h *home) Update(msg tea.Msg) (screen, tea.Cmd) {
 }
 
 func (h *home) View() string {
-	if h.data == nil {
-		return frame("\n  "+sMuted().Render(spinnerFrames[h.ctx.spin%len(spinnerFrames)]+" Checking what's going on…"), h.w, h.h)
+	c, d, g := h.ctx, h.data, layoutDesk(h.w, h.h)
+	if d == nil {
+		return noData(g, spinnerFrames[c.spin%len(spinnerFrames)]+" "+c.label("Checking signals…", "Consultando señales…"))
 	}
-	d := h.data
 	counts := map[string]int{}
 	for _, m := range d.mons {
-		if h.ctx.scope.matches(m.Tags) {
+		if c.scope.matches(m.Tags) {
 			counts[monitorState(m.OverallState)]++
 		}
 	}
-	activeInc := 0
+	active, risk := 0, 0
 	for _, i := range d.incidents {
-		if strings.ToLower(i.Attributes.Status) != "resolved" {
-			activeInc++
+		if !strings.EqualFold(i.Attributes.Status, "resolved") {
+			active++
 		}
 	}
-	atRisk := 0
 	for _, s := range d.slos {
-		if !h.ctx.scope.matches(s.Tags) {
+		if !c.scope.matches(s.Tags) {
 			continue
 		}
 		for _, st := range s.OverallStatus {
 			if st.Status == "WARNING" || st.Status == "BREACHED" {
-				atRisk++
+				risk++
 				break
 			}
 		}
 	}
-
-	// Tiles: the numbers that matter, colored only when they're bad.
-	tile := func(label string, n float64, bad lipglossColor, err error) []string {
-		text := viz.Format(n, viz.Unit{})
-		c := lipglossColor(th.green)
-		if n > 0 {
-			c = bad
-		}
-		if err != nil {
-			text, c = "?", th.muted
-		}
-		big, _ := viz.BigText(text, c)
-		return append([]string{sMuted().Render(label)}, big...)
+	att := h.attention()
+	h.cur = max(0, min(h.cur, len(att)-1))
+	title := c.label("Every monitor is OK", "Todos los monitores están en orden")
+	if d.monErr != nil {
+		title = c.label("Monitors unavailable", "Monitores no disponibles")
 	}
-	tiles := [][]string{
-		tile("Alerting", float64(counts["Alert"]), th.red, d.monErr),
-		tile("Warning", float64(counts["Warn"]), th.yellow, d.monErr),
-		tile("No data", float64(counts["No Data"]), th.magenta, d.monErr),
-		tile("Incidents", float64(activeInc), th.red, d.incErr),
-		tile("SLOs at risk", float64(atRisk), th.yellow, d.sloErr),
-		tile("Error logs · 15m", d.errTotal, th.red, d.logErr),
+	if len(att) > 0 {
+		title = plainLine(att[h.cur].Name)
 	}
-	tileW := max(14, (h.w-2)/len(tiles))
-	var out []string
-	for r := 0; r < 4; r++ {
-		line := " "
-		for _, t := range tiles {
-			line += fit(" "+t[r], tileW)
-		}
-		out = append(out, fit(line, h.w))
-	}
-	if h.w < 95 {
-		val := func(n int, e error) string {
-			if e != nil {
-				return "?"
-			}
-			return fmt.Sprint(n)
-		}
-		out = []string{fit(" "+fg(th.red).Render("Alerting "+val(counts["Alert"], d.monErr))+"   Warning "+val(counts["Warn"], d.monErr)+"   No data "+val(counts["No Data"], d.monErr), h.w),
-			fit(" Incidents "+val(activeInc, d.incErr)+"   SLOs at risk "+val(atRisk, d.sloErr)+"   Errors 15m "+val(int(d.errTotal), d.logErr), h.w)}
-	}
-	status := sMuted().Render("updated " + age(d.at))
+	status := fg(th.green).Render("● " + c.label("Updated ", "Actualizado ") + c.ago(d.at))
 	if now().Sub(d.at) > 2*time.Minute || d.monErr != nil || d.logErr != nil || d.incErr != nil || d.sloErr != nil || d.evErr != nil {
-		status = fg(th.yellow).Render("STALE / PARTIAL · " + age(d.at))
+		status = fg(th.yellow).Render("△ " + c.label("Stale / partial", "Parcial o antiguo"))
 	}
 	if h.loading {
-		status = sMuted().Render(spinnerFrames[h.ctx.spin%len(spinnerFrames)] + " refreshing")
+		status = secondary(c.label("Refreshing…", "Actualizando…"))
 	}
-	out = append(out, spread("", status+" ", h.w), fit(sFaint().Render(strings.Repeat(gRule, h.w)), h.w))
-
-	// Two columns: what needs attention · errors by service.
-	leftW := h.w * 3 / 5
-	rightW := h.w - leftW - 2
-	var left, right []string
-	att := h.attention()
-	left = append(left, " "+sBold().Render("Needs attention")+sMuted().Render(fmt.Sprintf("  %d", len(att))))
-	if len(att) == 0 && d.monErr == nil {
-		left = append(left, "   "+fg(th.green).Render("● Every monitor is OK"))
+	step := 3
+	if g.height < 22 {
+		step = 2
 	}
-	if d.monErr != nil {
-		left = append(left, "   "+fg(th.red).Render("monitors: "+trunc(d.monErr.Error(), leftW-14)))
-	}
-	listRows := max(3, h.h-len(out)-10)
-	if h.cur >= len(att) {
-		h.cur = max(0, len(att)-1)
-	}
-	start := max(0, h.cur-listRows+1)
-	for i := start; i < len(att) && i < start+listRows; i++ {
-		m := att[i]
-		mute := ""
-		if len(d.muted[m.ID]) > 0 {
-			mute = sMuted().Render(" muted")
+	rail := g.list(&h.hit, c.label("Needs attention", "Prioridades"), len(att), h.cur, step, func(i int) navEntry {
+		return monitorEntry(c, att[i], len(d.muted[att[i].ID]) > 0)
+	}, sectionTitle(c.label("Coverage", "Cobertura")), status)
+	counter := func(name string, n float64, clr lipglossColor, err error) navEntry {
+		val := viz.Format(n, viz.Unit{})
+		if n == 0 {
+			clr = th.green
 		}
-		row := "   " + stateIcon(m.OverallState) + " " + priorityLabel(m.Priority) + " " + trunc(m.Name, leftW-12-sw(mute)) + mute
-		if i == h.cur {
-			row = paintBg(fg(th.accent).Render(gSel)+fit(row[1:], leftW-1), th.sel)
+		if err != nil {
+			val = "—"
+			clr = th.muted
 		}
-		left = append(left, fit(row, leftW))
+		return navEntry{name, fg(clr).Bold(true).Render(val)}
 	}
-	right = append(right, sBold().Render("Errors by service")+sMuted().Render(" · 15m"))
+	lines := blank(g.first())
+	lines = append(lines, g.headline(title, ""), "")
+	summary := []navEntry{counter(c.label("Alerting", "Alertas"), float64(counts["Alert"]), th.red, d.monErr), counter(c.label("Warning", "Avisos"), float64(counts["Warn"]), th.yellow, d.monErr),
+		counter(c.label("No data", "Sin datos"), float64(counts["No Data"]), th.accent, d.monErr), counter(c.label("Incidents", "Incidentes"), float64(active), th.red, d.incErr),
+		counter(c.label("SLOs at risk", "SLO en riesgo"), float64(risk), th.yellow, d.sloErr), counter(c.label("Error logs", "Logs de error"), d.errTotal, th.red, d.logErr)}
+	if g.main >= 84 {
+		lines = append(lines, deskSummary(g.main, summary...)...)
+	} else {
+		lines = append(lines, deskSummary(g.main, summary[:3]...)...)
+		if g.height >= 23 {
+			lines = append(lines, "")
+		}
+		lines = append(lines, deskSummary(g.main, summary[3:]...)...)
+	}
+	if g.height >= 23 {
+		lines = append(lines, "")
+	}
+	lines = append(lines, spread(accentText(c.label("Errors by service", "Errores por servicio")), secondary("15 min"), g.main), rule(g.main))
 	switch {
 	case d.logErr != nil:
-		right = append(right, fg(th.red).Render(trunc(d.logErr.Error(), rightW)))
+		lines = append(lines, fg(th.red).Render(plainLine(d.logErr.Error())))
 	case len(d.errsBySvc) == 0:
-		right = append(right, fg(th.green).Render("● No error logs"))
+		lines = append(lines, fg(th.green).Render("● "+c.label("No error logs", "Sin logs de error")))
 	default:
+		nameW := min(24, max(9, g.main/4))
 		maxV := d.errsBySvc[0].value
-		for _, r := range d.errsBySvc {
-			label := r.label
-			if label == "" {
-				label = "(no service)"
-			}
-			right = append(right, fit(label, 16)+" "+viz.HBar(r.value, maxV, max(4, rightW-26), th.red)+" "+fitRight(viz.Format(r.value, viz.Unit{}), 6))
-		}
-	}
-	for i := 0; i < max(len(left), len(right)); i++ {
-		l, r := "", ""
-		if i < len(left) {
-			l = left[i]
-		}
-		if i < len(right) {
-			r = right[i]
-		}
-		out = append(out, fit(l, leftW)+"  "+fit(r, rightW))
-	}
-
-	// Recent events: deploys, config changes, alerts — repeats folded into
-	// one line ("23 × gcp_bigquery_table … was updated").
-	if room := h.h - len(out) - 2; room > 2 && len(d.events) > 0 {
-		out = append(out, "", " "+sBold().Render("Recent events")+sMuted().Render(" · 6h"))
-		for i, g := range groupEvents(d.events) {
-			if i == room-1 {
+		for i, r := range d.errsBySvc {
+			if i >= max(2, min(8, (g.height-len(summary)-5)/2)) {
 				break
 			}
-			c := th.muted
-			switch g.alertType {
-			case "error":
-				c = th.red
-			case "warning":
-				c = th.yellow
-			case "success":
-				c = th.green
+			name := r.label
+			if name == "" {
+				name = c.label("(no service)", "(sin servicio)")
 			}
-			title := g.title
-			if g.count > 1 {
-				title = sMuted().Render(fmt.Sprintf("%d × ", g.count)) + g.pattern
-			}
-			out = append(out, "   "+sMuted().Render(fitRight(age(time.Unix(g.latest, 0)), 4))+" "+fg(c).Render("●")+" "+
-				trunc(title, h.w-30)+" "+sMuted().Render(trunc(g.source, 16)))
+			lines = append(lines, fit(name, nameW)+" "+strings.ReplaceAll(viz.HBar(r.value, maxV, max(1, g.main-nameW-10), th.red), "█", "▆")+fitRight(viz.Format(r.value, viz.Unit{}), 8))
 		}
 	}
-	return frame(strings.Join(out, "\n"), h.w, h.h)
+	if g.height-len(lines) >= 4 {
+		lines = append(lines, "", spread(accentText(c.label("Recent events", "Eventos recientes")), secondary("6 h"), g.main), rule(g.main))
+		if d.evErr != nil {
+			lines = append(lines, fg(th.red).Render(plainLine(d.evErr.Error())))
+		}
+		for _, e := range groupEvents(d.events) {
+			if len(lines) >= g.height {
+				break
+			}
+			clr := th.cyan
+			if e.alertType == "error" {
+				clr = th.red
+			} else if e.alertType == "warning" {
+				clr = th.yellow
+			}
+			label := e.title
+			if e.count > 1 {
+				label = fmt.Sprintf("%d × %s", e.count, e.pattern)
+			}
+			lines = append(lines, secondary(fitRight(c.ago(time.Unix(e.latest, 0)), 5))+"  "+fg(clr).Render("●")+" "+plainLine(label))
+		}
+	}
+	return g.body(rail, lines)
 }
 
 func (h *home) Hints() []hint {

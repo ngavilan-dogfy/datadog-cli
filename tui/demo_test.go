@@ -10,7 +10,7 @@ import (
 func TestDemoOrgEveryScreen(t *testing.T) {
 	for _, size := range [][2]int{{80, 24}, {140, 44}, {203, 61}} {
 		h := newHarnessWith(t, demo.New(), Options{Site: "demo · acme shop", Profile: "demo", Demo: true}, size[0], size[1])
-		h.expect("DEMO", "Alerting", "Needs attention", "Checkout p95 latency is above 800 ms")
+		h.expect("DEMO", "Alerting", "NEEDS ATTENTION", "Checkout p95 latency is above 800 ms")
 		h.keys("C") // no hand-off to Claude with made-up data
 		if h.clipboard != "" {
 			t.Fatalf("the demo copied an investigation: %q", h.clipboard)

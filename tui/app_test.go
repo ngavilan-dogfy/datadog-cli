@@ -148,7 +148,7 @@ func TestMetricsExplorerCompletesAndReshapes(t *testing.T) {
 
 func TestNowShowsWhatNeedsAttention(t *testing.T) {
 	h := newHarness(t, 150, 44)
-	h.expect("Alerting", "Needs attention", "High CPU on api", "Errors by service", "api", "Recent events",
+	h.expect("Alerting", "NEEDS ATTENTION", "High CPU on api", "Errors by service", "api", "Recent events",
 		"3 × gcp_bigquery_table … was updated", "Deployed api v1.4.2")
 	h.keys("<enter>")
 	h.expect("critical 90")

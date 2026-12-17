@@ -70,8 +70,8 @@ func VizStyle() viz.Style {
 	return viz.Blocks
 }
 
-// IncidentLanguage lets the workspace follow the terminal by default.
-func IncidentLanguage() string {
+// UILanguage applies the existing incident language preference to all TUI screens.
+func UILanguage() string {
 	if s := os.Getenv("DATADOG_UI_LANG"); s != "" {
 		return strings.ToLower(s)
 	}

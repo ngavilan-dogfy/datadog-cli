@@ -20,6 +20,7 @@ import (
 // logsView is a log explorer: a query, a histogram of volume by status,
 // the matching logs and one log's detail — with a live tail.
 type logsView struct {
+	hit      hitRows
 	cancel   context.CancelFunc
 	current  API
 	polling  bool
@@ -37,7 +38,6 @@ type logsView struct {
 	live     bool
 	gen      int // query generation, so stale answers are dropped
 	cur      int
-	scroll   int
 	detail   bool
 	dscroll  int
 	w, h     int
@@ -81,7 +81,9 @@ func (v *logsView) Init() tea.Cmd { return v.run() }
 // run starts a new search: the list and the histogram.
 func (v *logsView) run() tea.Cmd {
 	v.gen++
-	v.loading, v.err, v.cur, v.scroll, v.after = true, nil, 0, 0, ""
+	v.loading, v.err, v.cur, v.dscroll, v.after = true, nil, 0, 0, ""
+	// A failed or pending search must not show the previous query's records.
+	v.logs, v.hist, v.more = nil, nil, false
 	v.current = scopedAPI(v.ctx.api, &v.cancel)
 	v.ctx.remember("logs", v.query, false)
 	v.polling = false
@@ -218,7 +220,7 @@ func (v *logsView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		if msg.err != nil {
 			v.live = false
 			v.err = msg.err
-			return v, toast("Live tail paused: "+msg.err.Error(), toastErr)
+			return v, toast(v.ctx.label("Live tail paused: ", "Directo en pausa · ")+msg.err.Error(), toastErr)
 		}
 		if len(msg.logs) == 0 {
 			return v, nil
@@ -249,6 +251,17 @@ func (v *logsView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return v, v.run()
 	case investigatedMsg:
 		return v, investigatedToast(msg)
+	case tea.MouseMsg:
+		if idx, ok := v.hit.index(msg); ok && idx < len(v.logs) {
+			if idx == v.cur {
+				v.detail = !v.detail
+			}
+			v.cur, v.dscroll = idx, 0
+			return v, nil
+		}
+		if k, ok := scrollKey(msg); ok && !v.editing {
+			return v.key(k)
+		}
 	case tea.KeyMsg:
 		return v.key(msg)
 	}
@@ -337,9 +350,9 @@ func (v *logsView) key(k tea.KeyMsg) (screen, tea.Cmd) {
 		v.more = false
 		v.err = nil
 		if v.live {
-			return v, tea.Batch(v.poll(), v.liveTick(), toast("Live tail on — new logs every 3 s", toastInfo))
+			return v, tea.Batch(v.poll(), v.liveTick(), toast(v.ctx.label("Live tail on — new logs every 3 s", "En directo · Nuevos registros cada 3 s"), toastInfo))
 		}
-		return v, toast("Live tail paused", toastInfo)
+		return v, toast(v.ctx.label("Live tail paused", "Directo en pausa"), toastInfo)
 	case "s":
 		if l := v.selected(); l != nil && l.Attributes.Service != "" {
 			v.query = addFilter(v.query, "service:"+l.Attributes.Service)
@@ -409,115 +422,109 @@ func colorByStatus(d *widgetData) {
 }
 
 func (v *logsView) View() string {
-	var out []string
+	c, d := v.ctx, layoutDesk(v.w, v.h)
+	count := fmt.Sprint(len(v.logs))
+	if v.after != "" {
+		count += "+"
+	}
+	status := secondary(c.label("Paused", "En pausa"))
+	if v.live {
+		status = fg(th.green).Render("● " + c.label("live", "en directo"))
+	}
+	if v.loading || v.more {
+		status = secondary(spinnerFrames[c.spin%len(spinnerFrames)] + " " + c.label("searching", "buscando"))
+	}
+	if v.err != nil {
+		status = fg(th.red).Render(c.label("△ Unavailable", "△ Sin conexión"))
+	}
+	rail := d.list(&v.hit, c.label("Records", "Registros"), len(v.logs), v.cur, 2, func(i int) navEntry {
+		a := v.logs[i].Attributes
+		ts := a.Timestamp
+		if t, e := time.Parse(time.RFC3339Nano, ts); e == nil {
+			ts = t.Local().Format("15:04:05")
+		}
+		svc := orDash(a.Service)
+		if d.rail < 26 {
+			ts = strings.TrimSuffix(ts, ".000")
+			if len(ts) >= 5 {
+				ts = ts[:5]
+			}
+		}
+		w := max(4, d.rail-6-sw(ts))
+		return navEntry{fg(logStatusColor(a.Status)).Render("● ") + fit(plainLine(svc), w) + " " + secondary(ts), plainLine(recordMessage(a))}
+	}, sectionTitle(c.label("Stream", "Flujo")), status)
 	q := v.query
 	if v.editing {
-		q = v.draft + sAccent().Render("▏")
+		q = v.draft + accentText("▏")
 	}
-	label := sBold().Render("Logs") + "  " + sAccent().Render("› ") + q
-	right := ""
-	switch {
-	case v.live:
-		right = fg(th.green).Render("● live") + "  "
-	}
-	if v.loading {
-		right += sMuted().Render(spinnerFrames[v.ctx.spin%len(spinnerFrames)]+" searching") + " "
-	} else if v.err == nil {
-		n := fmt.Sprintf("%d", len(v.logs))
-		if v.after != "" {
-			n += "+"
+	q = truncLeft(q, max(4, d.main-16))
+	out := blank(d.first())
+	out = append(out, spread(accentText("› ")+q, secondary(count+" logs"), d.main), rule(d.main))
+	if !v.detail {
+		rows := max(4, min(8, d.height/4))
+		switch {
+		case v.hist == nil:
+			out = append(out, secondary(c.label("Loading volume…", "Cargando volumen…")))
+		case v.hist.err != nil:
+			out = append(out, fg(th.yellow).Render("△ "+plainLine(v.hist.err.Error())))
+		default:
+			from, to := v.ctx.tr.bounds()
+			graph := viz.Chart{Width: d.main, Height: rows, Series: v.hist.series, Kind: viz.Bars, From: from, To: to, Cursor: -1, Axis: th.muted}
+			out = append(out, graph.Render()...)
 		}
-		right += sMuted().Render(n+" logs") + " "
+		out = append(out, "")
 	}
-	out = append(out, spread(" "+label, right, v.w))
-
-	// Volume by status.
-	histH := 6
-	if v.h < 24 {
-		histH = 4
-	}
-	switch {
-	case v.hist == nil:
-		out = append(out, blank(histH)...)
-	case v.hist.err != nil:
-		out = append(out, "  "+sMuted().Render("histogram: "+trunc(v.hist.err.Error(), v.w-16)))
-		out = append(out, blank(histH-1)...)
-	default:
-		from, to := v.ctx.tr.bounds()
-		c := viz.Chart{Width: v.w - 3, Height: histH, Series: v.hist.series, Kind: viz.Bars, From: from, To: to,
-			Cursor: -1, Axis: th.muted}
-		for _, l := range c.Render() {
-			out = append(out, "  "+l)
-		}
-	}
-	out = append(out, fit(sFaint().Render(strings.Repeat(gRule, v.w)), v.w))
-
 	if v.err != nil {
-		out = append(out, "", "  "+fg(th.red).Render("Search failed: ")+v.err.Error(),
-			"  "+sMuted().Render("Check the query syntax — press / to edit it."))
-		return frame(strings.Join(out, "\n"), v.w, v.h)
+		out = append(out, fg(th.red).Render("△ "+plainLine(v.err.Error())), secondary(c.label("Press r to retry or / to edit the query.", "Pulsa r para reintentar o / para editar la consulta.")))
 	}
-	if !v.loading && len(v.logs) == 0 {
-		out = append(out, "", "  "+sMuted().Render("No logs match in "+strings.ToLower(v.ctx.tr.label())+"."),
-			"  "+sMuted().Render("Widen the time range with t, or edit the query with /."))
-		return frame(strings.Join(out, "\n"), v.w, v.h)
-	}
-	listH := v.h - len(out)
-	var detail []string
-	if v.detail {
-		listH = max(5, listH*2/5)
-		detail = v.detailLines(v.h - len(out) - listH - 1)
-	}
-	if v.cur < v.scroll {
-		v.scroll = v.cur
-	}
-	if v.cur >= v.scroll+listH {
-		v.scroll = v.cur - listH + 1
-	}
-	span := v.ctx.tr.span
-	for i := v.scroll; i < len(v.logs) && i < v.scroll+listH; i++ {
-		row := logRow(v.logs[i], v.w, span)
-		if i == v.cur {
-			row = paintBg(fg(th.accent).Render(gSel)+fit(row[1:], v.w-1), th.sel)
+	if v.selected() == nil {
+		if !v.loading && v.err == nil {
+			out = append(out, secondary(c.label("No logs in this window. Change the range with t.", "Sin registros en este periodo. Cambia el intervalo con t.")))
 		}
-		out = append(out, fit(row, v.w))
+		return d.body(rail, out)
 	}
+	current := v.selected().Attributes
+	state := fg(logStatusColor(current.Status)).Bold(true).Render(strings.ToUpper(orDash(current.Status)))
+	out = append(out, spread(state+"  "+headline(current.Service), secondary(fmt.Sprintf("%d / %s", v.cur+1, count)), d.main))
+	out = append(out, rule(d.main))
 	if v.detail {
-		for len(out) < v.h-len(detail)-1 {
-			out = append(out, "")
+		out = append(out, v.detailLines(max(0, d.height-len(out)), d.main)...)
+	} else {
+		ts := current.Timestamp
+		if t, e := time.Parse(time.RFC3339Nano, ts); e == nil {
+			ts = t.Local().Format("02 Jan 15:04:05.000 MST")
 		}
-		out = append(out, fit(sFaint().Render(strings.Repeat(gRule, v.w)), v.w))
-		out = append(out, detail...)
+		out = append(out, secondary(ts)+"  "+fg(th.cyan).Render(plainLine(current.Host)), "")
+		lines := wrapPlain(plainLine(recordMessage(current)), d.main)
+		out = append(out, lines[:min(len(lines), max(2, d.height/6))]...)
+		attrs := flattenAttrs(current.Attributes)
+		if len(attrs) > 0 && d.height-len(out) > 3 {
+			out = append(out, "", accentText(c.label("Attributes", "Atributos")), rule(d.main))
+			for _, pair := range attrs {
+				if len(out) >= d.height-1 {
+					break
+				}
+				out = append(out, secondary(fit(pair[0], min(22, d.main/3)))+"  "+plainLine(pair[1]))
+			}
+		}
+		if len(out) < d.height {
+			for len(out) < d.height-1 {
+				out = append(out, "")
+			}
+			out = append(out, accentText("⏎ ")+secondary(c.label("Full record", "Registro completo"))+"    "+accentText("L ")+secondary(c.label("live tail", "directo")))
+		}
 	}
-	return frame(strings.Join(out, "\n"), v.w, v.h)
+	return d.body(rail, out)
 }
 
 func blank(n int) []string { return make([]string, max(0, n)) }
 
-func logRow(l datadog.LogData, width int, span time.Duration) string {
-	a := l.Attributes
-	ts := ""
-	if t, err := time.Parse(time.RFC3339Nano, a.Timestamp); err == nil {
-		if span > 24*time.Hour {
-			ts = t.Local().Format("Jan 02 15:04:05")
-		} else {
-			ts = t.Local().Format("15:04:05.000")
-		}
+func recordMessage(a datadog.LogAttributes) string {
+	if strings.TrimSpace(a.Message) != "" {
+		return a.Message
 	}
-	msg := strings.Join(strings.Fields(a.Message), " ")
-	if msg == "" {
-		if m, ok := a.Attributes["message"].(string); ok {
-			msg = m
-		}
-	}
-	svc := fit(a.Service, 14)
-	host := ""
-	if width > 150 {
-		host = sMuted().Render(fit(a.Host, 22)) + " "
-	}
-	left := " " + sMuted().Render(ts) + " " + fg(logStatusColor(a.Status)).Render(fit(strings.ToUpper(orDash(a.Status)), 5)) +
-		" " + fg(th.cyan).Render(svc) + " " + host
-	return left + trunc(msg, max(1, width-sw(left)))
+	msg, _ := a.Attributes["message"].(string)
+	return msg
 }
 
 func orDash(s string) string {
@@ -527,7 +534,7 @@ func orDash(s string) string {
 	return s
 }
 
-func (v *logsView) detailLines(h int) []string {
+func (v *logsView) detailLines(h, width int) []string {
 	l := v.selected()
 	if l == nil || h <= 0 {
 		return nil
@@ -536,41 +543,42 @@ func (v *logsView) detailLines(h int) []string {
 	var out []string
 	ts := a.Timestamp
 	if t, err := time.Parse(time.RFC3339Nano, a.Timestamp); err == nil {
-		ts = t.Local().Format("Mon Jan 2 15:04:05.000") + " " + gDot + " " + ago(t)
+		ts = t.Local().Format("02 Jan 15:04:05.000 MST")
 	}
-	out = append(out, " "+fg(logStatusColor(a.Status)).Bold(true).Render(strings.ToUpper(orDash(a.Status)))+"  "+
-		fg(th.cyan).Render(a.Service)+"  "+sMuted().Render(a.Host)+"  "+sMuted().Render(ts))
-	for _, line := range wrapPlain(a.Message, v.w-4) {
+	out = append(out, secondary(ts)+"  "+fg(th.cyan).Render(plainLine(a.Host)), "", accentText(v.ctx.label("Message", "Mensaje")), rule(width))
+	for _, line := range wrapPlain(recordMessage(a), width-4) {
 		out = append(out, "  "+line)
 	}
 	if len(a.Tags) > 0 {
-		out = append(out, "", " "+sMuted().Render(trunc(strings.Join(a.Tags, "  "), v.w-2)))
+		out = append(out, "", accentText(v.ctx.label("Tags", "Etiquetas")), rule(width))
+		out = append(out, wrapPlain(plainLine(strings.Join(a.Tags, "  ")), width)...)
 	}
 	kvs := flattenAttrs(a.Attributes)
 	if len(kvs) > 0 {
-		out = append(out, "")
+		out = append(out, "", accentText(v.ctx.label("Attributes", "Atributos")), rule(width))
 		keyW := 0
 		for _, kv := range kvs {
 			keyW = max(keyW, sw(kv[0]))
 		}
-		keyW = min(keyW, 36)
-		pad := strings.Repeat(" ", keyW+4)
+		keyW = min(keyW, 36, max(8, width/3))
+		pad := strings.Repeat(" ", keyW+2)
 		for _, kv := range kvs {
 			lines := strings.Split(strings.TrimRight(kv[1], "\n"), "\n")
 			if len(lines) > 16 { // stack traces: the top is what matters
-				lines = append(lines[:15], sMuted().Render(fmt.Sprintf("… %d more lines", len(lines)-15)))
+				lines = append(lines[:15], sMuted().Render(fmt.Sprintf(v.ctx.label("… %d more lines", "… %d líneas más"), len(lines)-15)))
 			}
 			for i, l := range lines {
 				l = strings.TrimRight(l, " \t")
 				if i == 0 {
-					out = append(out, "  "+sAccent().Render(fit(kv[0], keyW))+"  "+trunc(l, v.w-keyW-6))
+					out = append(out, secondary(fit(kv[0], keyW))+"  "+trunc(l, width-keyW-2))
 				} else {
-					out = append(out, pad+trunc(strings.TrimLeft(l, " \t"), v.w-keyW-6))
+					out = append(out, pad+trunc(strings.TrimLeft(l, " \t"), width-keyW-6))
 				}
 			}
 		}
 	}
 	start := min(v.dscroll, max(0, len(out)-h))
+	v.dscroll = start
 	out = out[start:]
 	if len(out) > h {
 		out = out[:h]
@@ -632,5 +640,5 @@ func (v *logsView) Hints() []hint {
 	if v.detail {
 		return []hint{{"jk", "scroll"}, {"J/K", "next/prev log"}, {"C", "investigate"}, {"esc", "close"}}
 	}
-	return []hint{{"/", "query"}, {"⏎", "detail"}, {"L", "live"}, {"s", "only this service"}, {"n", "more"}, {"C", "investigate"}, {"o", "browser"}}
+	return []hint{{"/", "query"}, {"⏎", "detail"}, {"L", "live"}, {"s", "only this service"}, {"n", "more"}, {"*", "favorite"}, {"H", "history"}, {"C", "investigate"}, {"o", "browser"}}
 }

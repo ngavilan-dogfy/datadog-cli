@@ -1,24 +1,27 @@
 package tui
 
 import (
+	"fmt"
 	"strings"
 	"time"
 
 	"github.com/ngavilan-dogfy/datadog-cli/viz"
 
 	tea "github.com/charmbracelet/bubbletea"
-	"github.com/charmbracelet/lipgloss"
 )
 
-// box draws a modal: a titled panel with a thin border.
+// Dialogs have the same title bar, canvas and selection colours as the tabs.
 func box(title string, lines []string, width int) string {
-	inner := make([]string, 0, len(lines)+2)
-	inner = append(inner, " "+sBold().Render(title), "")
-	for _, l := range lines {
-		inner = append(inner, " "+fit(l, width-2))
+	width = max(8, width)
+	edge := sFaint().Render("│")
+	top := sFaint().Render("╭") + rule(width) + sFaint().Render("╮")
+	bottom := sFaint().Render("╰") + rule(width) + sFaint().Render("╯")
+	out := []string{surface(top, width+2, th.bg), edge + surface(" "+accentText("❯ "+title), width, th.surface) + edge}
+	for _, line := range lines {
+		out = append(out, edge+surface(" "+fit(line, width-2), width, th.bg)+edge)
 	}
-	return lipgloss.NewStyle().Border(lipgloss.NormalBorder()).BorderForeground(th.faint).
-		Width(width).Render(strings.Join(inner, "\n"))
+	out = append(out, surface(bottom, width+2, th.bg))
+	return strings.Join(out, "\n")
 }
 
 // ─── pick list (shared by the pickers) ───────────────────────────
@@ -29,15 +32,17 @@ type pickItem struct {
 }
 
 type pickList struct {
-	title   string
-	items   []pickItem
-	shown   []pickItem
-	cur     int
-	query   string
-	typed   bool // allow a free-text value (Enter on the query itself)
-	onPick  func(value string) tea.Cmd
-	width   int
-	maxRows int
+	ctx                                  *appCtx
+	rowX, rowY, first, count, clickWidth int
+	title                                string
+	items                                []pickItem
+	shown                                []pickItem
+	cur                                  int
+	query                                string
+	typed                                bool // allow a free-text value (Enter on the query itself)
+	onPick                               func(value string) tea.Cmd
+	width                                int
+	maxRows                              int
 }
 
 func (p *pickList) filter() {
@@ -60,6 +65,16 @@ func (p *pickList) filter() {
 }
 
 func (p *pickList) Update(msg tea.Msg) (modal, tea.Cmd) {
+	if m, ok := msg.(tea.MouseMsg); ok {
+		if k, ok := scrollKey(m); ok {
+			return p.Update(k)
+		}
+		if m.Action == tea.MouseActionPress && m.Button == tea.MouseButtonLeft && m.X >= p.rowX && m.X < p.rowX+p.clickWidth && m.Y >= p.rowY && m.Y < p.rowY+p.count {
+			p.cur = p.first + (m.Y - p.rowY)
+		}
+		// Clicks only select. Explicit confirmation is required for actions.
+		return p, nil
+	}
 	k, ok := msg.(tea.KeyMsg)
 	if !ok {
 		return p, nil
@@ -81,7 +96,7 @@ func (p *pickList) Update(msg tea.Msg) (modal, tea.Cmd) {
 		default:
 			return p, nil
 		}
-		return nil, tea.Batch(closeModal, p.onPick(value))
+		return nil, p.onPick(value)
 	case "backspace":
 		if r := []rune(p.query); len(r) > 0 {
 			p.query = string(r[:len(r)-1])
@@ -97,28 +112,37 @@ func (p *pickList) Update(msg tea.Msg) (modal, tea.Cmd) {
 }
 
 func (p *pickList) View(w, h int) string {
-	width := min(p.width, w-4)
-	rows := min(p.maxRows, max(3, h-8))
-	lines := []string{sAccent().Render("› ") + p.query + sAccent().Render("▏"), ""}
-	start := 0
-	if p.cur >= rows {
-		start = p.cur - rows + 1
+	width := max(8, min(p.width, w-4))
+	rows := max(1, min(p.maxRows, h-7))
+	place := p.ctx.label("Search…", "Buscar…")
+	if p.typed {
+		place = p.ctx.label("Type a value…", "Escribe un valor…")
 	}
-	for i := start; i < len(p.shown) && i < start+rows; i++ {
-		it := p.shown[i]
-		row := spread(" "+it.label, it.right+" ", width-2)
-		if i == p.cur {
-			row = paintBg(fit(fg(th.accent).Render(gSel)+row[1:], width-2), th.sel)
-		}
-		lines = append(lines, row)
+	q := truncLeft(p.query, max(4, width-10)) + accentText("▏")
+	if p.query == "" {
+		q = accentText("▏") + secondary(place)
+	}
+	lines := []string{spread(q, secondary(fmt.Sprintf("%d", len(p.shown))), width-2), rule(width - 2)}
+	start := min(max(0, p.cur-rows+1), max(0, len(p.shown)-rows))
+	for i := start; i < min(start+rows, len(p.shown)); i++ {
+		item := p.shown[i]
+		content := spread(item.label, item.right, width-4)
+		lines = append(lines, navLine(content, width-2, i == p.cur))
 	}
 	if len(p.shown) == 0 {
-		msg := "Nothing matches"
+		msg := p.ctx.label("Nothing matches", "Sin coincidencias")
 		if p.typed && p.query != "" {
-			msg = "⏎ use \"" + p.query + "\""
+			msg = "⏎ " + p.ctx.label("Use ", "Usar ") + p.query
 		}
-		lines = append(lines, sMuted().Render(" "+msg))
+		lines = append(lines, secondary(msg))
 	}
+	lines = append(lines, rule(width-2), accentText("↑↓ ")+secondary(p.ctx.label("choose", "elegir"))+"   "+accentText("⏎ ")+secondary(p.ctx.label("confirm", "confirmar"))+"   "+accentText("Esc ")+secondary(p.ctx.label("back", "volver")))
+	fullHeight := len(lines) + 3
+	p.rowY = bodyTop + max(0, (h-fullHeight)/3) + 4
+	p.rowX = max(0, (w-width-2)/2) + 1
+	p.clickWidth = width
+	p.first = start
+	p.count = min(rows, len(p.shown)-start)
 	return box(p.title, lines, width)
 }
 
@@ -133,14 +157,14 @@ func newPickList(title string, items []pickItem, typed bool, onPick func(string)
 func newRangePicker(ctx *appCtx) modal {
 	var items []pickItem
 	for _, r := range ranges {
-		label := "Past " + viz.FormatSpan(r)
+		label := ctx.label("Past ", "Últimos ") + viz.FormatSpan(r)
 		right := ""
 		if r == ctx.tr.span && ctx.tr.end.IsZero() {
-			right = sAccent().Render("current")
+			right = accentText(ctx.label("current", "actual"))
 		}
 		items = append(items, pickItem{label: label, right: right, value: r.String()})
 	}
-	p := newPickList("Time range", items, true, func(v string) tea.Cmd {
+	p := newPickList(ctx.label("Time range", "Periodo"), items, true, func(v string) tea.Cmd {
 		d, err := time.ParseDuration(v)
 		if err != nil {
 			d, err = parseSpan(v)
@@ -183,19 +207,19 @@ func newTVarPicker(ctx *appCtx, d *dashboard) modal {
 	for _, t := range d.TVars {
 		items = append(items, pickItem{label: "$" + t.Name, right: fg(th.cyan).Render(t.Value), value: t.Name})
 	}
-	return newPickList("Template variables", items, false, func(name string) tea.Cmd {
+	return newPickList(ctx.label("Template variables", "Variables de plantilla"), items, false, func(name string) tea.Cmd {
 		for i := range d.TVars {
 			if d.TVars[i].Name == name {
-				return openModal(newTVarValuePicker(d, i))
+				return openModal(newTVarValuePicker(ctx, d, i))
 			}
 		}
 		return nil
 	})
 }
 
-func newTVarValuePicker(d *dashboard, i int) modal {
+func newTVarValuePicker(ctx *appCtx, d *dashboard, i int) modal {
 	t := d.TVars[i]
-	items := []pickItem{{label: "*", right: sMuted().Render("all"), value: "*"}}
+	items := []pickItem{{label: "*", right: secondary(ctx.label("all", "todos")), value: "*"}}
 	seen := map[string]bool{"*": true}
 	for _, v := range append([]string{t.Value}, t.Available...) {
 		if v != "" && !seen[v] {
@@ -203,7 +227,7 @@ func newTVarValuePicker(d *dashboard, i int) modal {
 			items = append(items, pickItem{label: v, value: v})
 		}
 	}
-	return newPickList("$"+t.Name+" — pick or type a value", items, true, func(v string) tea.Cmd {
+	return newPickList("$"+t.Name+ctx.label(" · pick or type a value", " · elige o escribe un valor"), items, true, func(v string) tea.Cmd {
 		d.TVars[i].Value = v
 		return func() tea.Msg { return tvarsChangedMsg{} }
 	})
@@ -211,56 +235,78 @@ func newTVarValuePicker(d *dashboard, i int) modal {
 
 // ─── help ────────────────────────────────────────────────────────
 
-type helpModal struct{ lines []string }
-
-func newHelp(screenHints []hint) modal {
-	var lines []string
-	add := func(k, v string) { lines = append(lines, sAccent().Render(fit(k, 12))+" "+v) }
-	for _, h := range screenHints {
-		add(h.key, h.label)
-	}
-	lines = append(lines, "")
-	add("Tab", "Now · Dashboards · Monitors · Logs · Metrics · Incident")
-	add("F / W", "scope by service, env, team / on-call mode")
-	add("* / H", "toggle favorite / open favorites and recent queries")
-	add("t", "time range for every tab")
-	add(": ctrl+k", "jump to a dashboard, monitor or tab by name")
-	add("B", "charts in braille or blocks (remembered)")
-	add("C", "investigate with configured agent (Claude or Codex)")
-	add("q / esc", "quit / back")
-	return &helpModal{lines: lines}
+type helpModal struct {
+	lines  []string
+	ctx    *appCtx
+	offset int
 }
 
+func newHelp(c *appCtx, screenHints []hint) modal {
+	lines := []string{"", sectionTitle(c.label("This view", "En esta vista"))}
+	add := func(key, desc string) { lines = append(lines, accentText(fit(key, 12))+" "+desc) }
+	for _, h := range screenHints {
+		add(h.key, c.localHint(h.label))
+	}
+	lines = append(lines, "", sectionTitle(c.label("Workspace", "Espacio de trabajo")))
+	add("Tab", c.label("Now · Dashboards · Monitors · Logs · Metrics · Incident", "Ahora · Paneles · Monitores · Logs · Métricas · Incidente"))
+	add("F / W", c.label("Filters by service, environment or team / on-call", "Filtros de servicio, entorno o equipo / guardia"))
+	add("* / H", c.label("Toggle favorite / view history", "Guardar favorito / consultar historial"))
+	add("t", c.label("Change time range", "Cambiar periodo"))
+	add(": Ctrl+K", c.label("Jump to a dashboard, monitor or view", "Ir a un panel, monitor o vista"))
+	add("B", c.label("Switch between braille and blocks", "Cambiar entre braille y bloques"))
+	if !c.demo {
+		add("C", c.label("Investigate with the configured agent", "Investigar con el agente configurado"))
+	}
+	add("q / Esc", c.label("Quit / back", "Salir / volver"))
+	return &helpModal{ctx: c, lines: lines}
+}
 func (h *helpModal) Update(msg tea.Msg) (modal, tea.Cmd) {
-	if _, ok := msg.(tea.KeyMsg); ok {
-		return nil, closeModal
+	if m, ok := msg.(tea.MouseMsg); ok {
+		if k, ok := scrollKey(m); ok {
+			return h.Update(k)
+		}
+	}
+	if k, ok := msg.(tea.KeyMsg); ok {
+		switch k.String() {
+		case "down", "j":
+			h.offset++
+		case "up", "k":
+			h.offset = max(0, h.offset-1)
+		default:
+			return nil, closeModal
+		}
 	}
 	return h, nil
 }
-
-func (h *helpModal) View(w, _ int) string { return box("Keys", h.lines, min(76, w-4)) }
+func (h *helpModal) View(w, height int) string {
+	width := max(8, min(76, w-4))
+	rows := max(1, height-4)
+	h.offset = min(h.offset, max(0, len(h.lines)-rows))
+	part := h.lines[h.offset:min(len(h.lines), h.offset+rows)]
+	name := h.ctx.label("Keyboard shortcuts", "Atajos de teclado")
+	if len(h.lines) > rows {
+		name += fmt.Sprintf("  ·  %d–%d / %d", h.offset+1, h.offset+len(part), len(h.lines))
+	}
+	return box(name, part, width)
+}
 
 // ─── command palette ─────────────────────────────────────────────
 
 func newPalette(ctx *appCtx) modal {
-	items := []pickItem{
-		{label: "Now", right: sMuted().Render("tab 1"), value: "tab:0"},
-		{label: "Dashboards", right: sMuted().Render("tab 2"), value: "tab:1"},
-		{label: "Monitors", right: sMuted().Render("tab 3"), value: "tab:2"},
-		{label: "Logs", right: sMuted().Render("tab 4"), value: "tab:3"},
-		{label: "Metrics", right: sMuted().Render("tab 5"), value: "tab:4"},
-		{label: "Incident · Services · Traces", right: "tab 6", value: "tab:5"},
+	var items []pickItem
+	for i := 0; i < 6; i++ {
+		items = append(items, pickItem{label: ctx.tabName(i), right: secondary(ctx.label("tab ", "vista ") + fmt.Sprint(i+1)), value: fmt.Sprintf("tab:%d", i)})
 	}
 	for _, r := range ranges {
-		items = append(items, pickItem{label: "Time: past " + viz.FormatSpan(r), right: sMuted().Render("range"), value: "range:" + r.String()})
+		items = append(items, pickItem{label: ctx.label("Past ", "Últimos ") + viz.FormatSpan(r), right: secondary(ctx.label("range", "periodo")), value: "range:" + r.String()})
 	}
 	for _, d := range ctx.dashboards {
-		items = append(items, pickItem{label: d.Title, right: sMuted().Render("dashboard"), value: "dash:" + d.ID + ":" + d.Title})
+		items = append(items, pickItem{label: d.Title, right: secondary(ctx.label("dashboard", "panel")), value: "dash:" + d.ID + ":" + d.Title})
 	}
 	for _, m := range ctx.monitors {
 		items = append(items, pickItem{label: stateIcon(m.OverallState) + " " + m.Name, right: sMuted().Render("monitor"), value: "mon:" + fmtInt(m.ID)})
 	}
-	p := newPickList("Jump to", items, false, func(v string) tea.Cmd {
+	p := newPickList(ctx.label("Jump to", "Ir a"), items, false, func(v string) tea.Cmd {
 		kind, rest, _ := strings.Cut(v, ":")
 		switch kind {
 		case "tab":

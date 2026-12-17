@@ -516,7 +516,7 @@ func (v *incidentView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		case "enter", "r":
 			return v, v.roster()
 		case "T":
-			return v, openModal(newPickList("Trace ID", nil, true, func(s string) tea.Cmd {
+			return v, openModal(newPickList(v.ctx.label("Trace ID", "ID de traza"), nil, true, func(s string) tea.Cmd {
 				if !traceKey.MatchString(s) {
 					return toast("Use a decimal or hex trace ID", toastErr)
 				}

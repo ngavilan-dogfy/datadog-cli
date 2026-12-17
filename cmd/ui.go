@@ -39,7 +39,7 @@ one with enter to read exact values under a cursor, and fold groups.
 Charts are drawn with braille dots (finer, needs a font with braille) or
 blocks (works everywhere): press B to switch; the choice is remembered.
 
-Keys (press ? inside for the full list, : to jump anywhere):
+Keys (press ? for help, Ctrl+K or click the title to jump between views):
   Tab cycles screens · t time · F scope · W on call · * favorite · H history
   Incident: ↑↓ services · 1 changes · 2 logs · 3 traces · Esc back to Now
   ←→ views · b compare · s split · T trace ID · click a service or view
@@ -48,10 +48,11 @@ Keys (press ? inside for the full list, : to jump anywhere):
 
 Examples:
   datadog ui                           # open the incident workspace
-  datadog ui --tab now                 # classic organization overview
+  datadog ui --tab now                 # organization overview
   datadog ui abc-def-ghi               # open a dashboard right away
   datadog ui https://app.datadoghq.eu/dashboard/abc-def-ghi/on-call
   datadog ui --tab monitors
+  datadog ui --demo --lang es          # explore all six tabs in Spanish
   datadog ui --tab incident --service checkout --env prod --agent codex
   datadog ui --on-call --team platform
   datadog ui --tab traces --trace 8202096045573558039
@@ -61,7 +62,7 @@ Examples:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		lang := uiLang
 		if lang == "" {
-			lang = uiprefs.IncidentLanguage()
+			lang = uiprefs.UILanguage()
 		}
 		if lang != "" && lang != "es" && lang != "en" {
 			return fmt.Errorf("--lang must be es or en")
@@ -123,7 +124,7 @@ func init() {
 	uiCmd.Flags().StringVarP(&uiFile, "file", "f", "", "Preview a dashboard JSON/YAML file, reloading it when it changes")
 	uiCmd.Flags().BoolVar(&uiDemo, "demo", false, "Explore a made-up Datadog org (no keys needed, nothing leaves your machine)")
 	f := uiCmd.Flags()
-	f.StringVar(&uiLang, "lang", "", "Incident view language (es or en, defaults to your terminal locale)")
+	f.StringVar(&uiLang, "lang", "", "TUI language (es or en, defaults to your terminal locale)")
 	f.StringVar(&uiAgent, "agent", "claude", "Investigation hand-off (claude or codex)")
 	f.StringVar(&uiTrace, "trace", "", "Open a trace by ID")
 	f.StringVar(&uiScope.Service, "service", "", "Initial service scope")
