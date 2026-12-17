@@ -60,7 +60,9 @@ In CI and containers there is nothing to set up: `DD_API_KEY`, `DD_APP_KEY` and 
 
 ## The terminal UI
 
-`datadog ui` has six tabs. The visible tab loads first and hidden tabs pause periodic reads. Now and Monitors share a short-lived snapshot. Try `datadog ui --demo --tab incident` without credentials.
+Open `datadog ui` to investigate an incident or `datadog ui --demo` to try the same workspace offline. Use `datadog ui --tab now` for the classic organization overview. The visible tab loads first. Now and Monitors share a short-lived snapshot.
+
+![Incident workspace with priority-sorted services, three time-series strips and recent changes, shown in Spanish with simulated data](assets/incident.png)
 
 | | |
 |---|---|
@@ -79,7 +81,9 @@ datadog ui --on-call --team platform
 datadog ui --trace 8202096045573558039
 ```
 
-Open **6 Incident** for a service roster, owners, monitor state, HTTP traffic, error rate and mean bucket p95. The service list uses catalog entries and tagged monitors. Enter a service with `F` if it is missing. Move between services with ↑/↓ and between changes, logs, traces and split mode with ←/→. Press `b` to compare against yesterday, last week, the preceding window or a matching deploy. The pre-deploy comparison uses equal windows around the event. Use `J`/`K` to scroll, `T` for a trace ID, and `s` for metrics beside logs. Indexed trace samples can be incomplete.
+**Incident** opens by default. Click a service in the left rail or use ↑/↓. Choose `1` Changes, `2` Logs or `3` Traces on the right, or click the corresponding view. `Esc` opens Now, where the normal 1–6 tab shortcuts apply. Press `6` to return.
+
+The roster uses the most severe matching monitor and shows its priority. The three plots share a time range and have independent scales. They show HTTP p95 latency, error rate and request volume. The numbers show the mean bucket p95, aligned error rate and requests per second, with baseline values underneath. Gaps remain unmeasured. Use `--lang es` or `--lang en` for the incident view, or set `DATADOG_UI_LANG`. Saved preferences in `~/.config/datadog-cli/ui.json` accept `incident_language` with the same values. Monitor names, log messages and deployment titles retain their source language. The service list uses catalog entries and tagged monitors. Enter a service with `F` if it is missing. Move between services with ↑/↓ and between changes, logs, traces and split mode with ←/→. Press `b` to compare against yesterday, last week, the preceding window or a matching deploy. The pre-deploy comparison uses equal windows around the event. Use `J`/`K` to scroll, `T` for a trace ID, and `s` for metrics beside logs. Indexed trace samples can be incomplete.
 
 `F` accepts space-separated tags such as `service:api env:prod team:web`. The scope filters matching monitors, SLOs, logs and metric queries, and fills matching dashboard template variables. Organization-wide incidents and change feeds on Now remain global. Dashboard widgets without a matching variable retain their own scope. `W` toggles on-call mode. Now can refresh every 15 seconds and Incident every 20 seconds. A failed live log read pauses the stream and shows the error.
 
@@ -94,7 +98,9 @@ Charts are drawn with braille dots, which are finer, or with blocks, which work 
 
 | Key | Where | Action |
 |---|---|---|
-| `1`–`6`, `Tab` | everywhere | Now · Dashboards · Monitors · Logs · Metrics · Incident |
+| `Tab` | main screens | Now · Dashboards · Monitors · Logs · Metrics · Incident |
+| `1`–`3`, `Esc` | Incident | Changes, logs, traces, or return to Now |
+| `1`–`6` | other screens | Switch tabs |
 | `F` / `W` | anywhere outside text entry | Scope / on-call |
 | `*` / `H` | logs, metrics | Favorite / history |
 | `b` / `s` / `T` | Incident | Compare / split / trace ID |

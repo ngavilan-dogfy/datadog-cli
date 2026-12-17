@@ -188,7 +188,11 @@ func (m *Model) queryPicker() modal {
 func (m *Model) filterPicker() modal {
 	items := []pickItem{{label: "Clear scope", value: "*"}}
 	seen := map[string]bool{}
-	for _, mon := range m.ctx.monitors {
+	monitors := m.ctx.monitors
+	if len(monitors) == 0 {
+		monitors = m.ctx.scopeMonitors
+	}
+	for _, mon := range monitors {
 		for _, tag := range mon.Tags {
 			k, v, _ := strings.Cut(tag, ":")
 			if (k == "team" || k == "service" || k == "env") && scopeValue.MatchString(v) && !seen[tag] {

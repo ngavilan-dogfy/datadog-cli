@@ -6,12 +6,14 @@ import (
 
 	"github.com/ngavilan-dogfy/datadog-cli/internal/demo"
 	"github.com/ngavilan-dogfy/datadog-cli/internal/selfupdate"
+	"github.com/ngavilan-dogfy/datadog-cli/internal/uiprefs"
 	"github.com/ngavilan-dogfy/datadog-cli/tui"
 
 	"github.com/spf13/cobra"
 )
 
 var (
+	uiLang                  string
 	uiScope                 tui.Scope
 	uiAgent, uiTrace        string
 	uiOnCall, uiSaveHistory bool
@@ -24,7 +26,7 @@ var _ tui.API = (*demo.API)(nil)
 
 var uiCmd = &cobra.Command{
 	Use:   "ui [dashboard-id | dashboard link]",
-	Short: "Dashboards, monitors, logs and metrics in your terminal",
+	Short: "Incident workspace, dashboards, monitors, logs and metrics in your terminal",
 	Long: `An interactive Datadog in your terminal.
 
 Tabs (1-6): Now · Dashboards · Monitors · Logs · Metrics · Incident
@@ -38,13 +40,15 @@ Charts are drawn with braille dots (finer, needs a font with braille) or
 blocks (works everywhere): press B to switch; the choice is remembered.
 
 Keys (press ? inside for the full list, : to jump anywhere):
-  1-6 tabs · t time · F scope · W on call · * favorite · H history
-  Incident: ↑↓ services · ←→ changes/logs/traces · b compare · s split · T trace
+  Tab cycles screens · t time · F scope · W on call · * favorite · H history
+  Incident: ↑↓ services · 1 changes · 2 logs · 3 traces · Esc back to Now
+  ←→ views · b compare · s split · T trace ID · click a service or view
   v template variables · ⏎ open/zoom · o browser
   r refresh · B chart style · q back/quit
 
 Examples:
-  datadog ui                           # start on the Now tab
+  datadog ui                           # open the incident workspace
+  datadog ui --tab now                 # classic organization overview
   datadog ui abc-def-ghi               # open a dashboard right away
   datadog ui https://app.datadoghq.eu/dashboard/abc-def-ghi/on-call
   datadog ui --tab monitors
@@ -55,6 +59,13 @@ Examples:
   datadog ui --demo                    # try it with a made-up org, no keys needed`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		lang := uiLang
+		if lang == "" {
+			lang = uiprefs.IncidentLanguage()
+		}
+		if lang != "" && lang != "es" && lang != "en" {
+			return fmt.Errorf("--lang must be es or en")
+		}
 		if uiAgent != "claude" && uiAgent != "codex" {
 			return fmt.Errorf("--agent must be codex or claude")
 		}
@@ -76,7 +87,7 @@ Examples:
 			}
 		}
 		if uiDemo {
-			opts := tui.Options{Scope: uiScope, Agent: uiAgent, TraceID: uiTrace, OnCall: uiOnCall, KeepHistory: uiSaveHistory, Site: "demo · acme shop", Profile: "demo", Tab: strings.ToLower(uiTab), Demo: true,
+			opts := tui.Options{Language: lang, Scope: uiScope, Agent: uiAgent, TraceID: uiTrace, OnCall: uiOnCall, KeepHistory: uiSaveHistory, Site: "demo · acme shop", Profile: "demo", Tab: strings.ToLower(uiTab), Demo: true,
 				DashboardFile: uiFile, LoadFile: readDashboardFile}
 			if len(args) == 1 {
 				opts.Dashboard = dashboardID(args[0])
@@ -86,7 +97,7 @@ Examples:
 		if client == nil || cfg == nil {
 			return fmt.Errorf("not connected — run 'datadog setup' to get started")
 		}
-		opts := tui.Options{Scope: uiScope, Agent: uiAgent, TraceID: uiTrace, OnCall: uiOnCall, KeepHistory: uiSaveHistory, Site: cfg.Site, Profile: cfg.Name, Tab: strings.ToLower(uiTab),
+		opts := tui.Options{Language: lang, Scope: uiScope, Agent: uiAgent, TraceID: uiTrace, OnCall: uiOnCall, KeepHistory: uiSaveHistory, Site: cfg.Site, Profile: cfg.Name, Tab: strings.ToLower(uiTab),
 			UpdateNotes: selfupdate.KnownNewer(updateTool(), cacheDir()), DashboardFile: uiFile, LoadFile: readDashboardFile,
 			ReadOnly: cfg.ReadOnly}
 		if len(args) == 1 {
@@ -108,10 +119,11 @@ func dashboardID(s string) string {
 }
 
 func init() {
-	uiCmd.Flags().StringVar(&uiTab, "tab", "", "Tab to start on: now, dashboards, monitors, logs, metrics, incident, services, traces")
+	uiCmd.Flags().StringVar(&uiTab, "tab", "incident", "Tab to start on: now, dashboards, monitors, logs, metrics, incident, services, traces")
 	uiCmd.Flags().StringVarP(&uiFile, "file", "f", "", "Preview a dashboard JSON/YAML file, reloading it when it changes")
 	uiCmd.Flags().BoolVar(&uiDemo, "demo", false, "Explore a made-up Datadog org (no keys needed, nothing leaves your machine)")
 	f := uiCmd.Flags()
+	f.StringVar(&uiLang, "lang", "", "Incident view language (es or en, defaults to your terminal locale)")
 	f.StringVar(&uiAgent, "agent", "claude", "Investigation hand-off (claude or codex)")
 	f.StringVar(&uiTrace, "trace", "", "Open a trace by ID")
 	f.StringVar(&uiScope.Service, "service", "", "Initial service scope")

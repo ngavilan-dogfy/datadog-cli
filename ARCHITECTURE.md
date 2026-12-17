@@ -177,7 +177,7 @@ blended from the real background and foreground, queried once at startup.
 
 - `datadog/policy.go` shares a request budget across client contexts and groups concurrent reads with the same cancellation scope. The HTTP layer signs both typed and raw requests, rejects read-only writes, applies adaptive cooldowns per endpoint family and caps total in-flight attempts at eight. The metadata allowlist excludes incident data, logs and traces.
 - `cmd/agent_output.go` installs runtime flags after Cobra registration. Existing JSON shapes stay unchanged unless projection or summaries are requested. Generic plans exit before executing a handler. Native previews also use a read-only HTTP client.
-- `tui/workspace.go` activates tabs lazily. `tui/incident.go` fetches selected service evidence and drops stale generations. Cancellable reads, short-lived shared monitor snapshots and paused background refreshes bound network traffic.
+- `tui/workspace.go` activates tabs lazily. `tui/incident.go` fetches selected service evidence and drops stale generations. The CLI starts in Incident unless a tab or dashboard was requested. `tui/incident_view.go` shares a responsive layout between rendering and pointer input. Three timestamp-aligned charts reuse the batched HTTP metrics request. Cancellable reads, short-lived shared monitor snapshots and paused background refreshes bound network traffic.
 - `cmd/comparison.go`, `dependencies.go`, `incident_report.go` and `optimize.go` build read-only reports. Estimated savings require an explicit rate. Deployment gates distinguish incomplete evidence from degradation.
 - `internal/testsite` returns fictitious REST responses for local contract tests. No production command imports it.
 

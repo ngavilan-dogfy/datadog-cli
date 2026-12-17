@@ -220,14 +220,14 @@ func newHelp(screenHints []hint) modal {
 		add(h.key, h.label)
 	}
 	lines = append(lines, "")
-	add("1-6 tab", "Now · Dashboards · Monitors · Logs · Metrics · Incident")
+	add("Tab", "Now · Dashboards · Monitors · Logs · Metrics · Incident")
 	add("F / W", "scope by service, env, team / on-call mode")
 	add("* / H", "toggle favorite / open favorites and recent queries")
 	add("t", "time range for every tab")
 	add(": ctrl+k", "jump to a dashboard, monitor or tab by name")
 	add("B", "charts in braille or blocks (remembered)")
 	add("C", "investigate with configured agent (Claude or Codex)")
-	add("q esc", "back · quit")
+	add("q / esc", "quit / back")
 	return &helpModal{lines: lines}
 }
 

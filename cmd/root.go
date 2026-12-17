@@ -33,8 +33,8 @@ JSON for scripts and AI agents.
 
 Get started:
   datadog setup                     Connect to your Datadog, step by step
-  datadog ui                        Dashboards, monitors, logs and metrics
-  datadog ui --tab incident         Services, comparisons, split logs and waterfall
+  datadog ui                        Incident workspace with services, metrics and evidence
+  datadog ui --tab now              Classic overview, dashboards, monitors, logs and metrics
   datadog ui --demo                 Look around a made-up org first (no keys)
 
 Ask it (times as people say them: "yesterday 18:00", "hace 2h"):

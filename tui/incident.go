@@ -19,7 +19,13 @@ type catalogAPI interface {
 type spanAPI interface {
 	SearchSpans(string, string, string, int) (*datadog.SpansResponse, error)
 }
-type serviceRow struct{ name, team, state string }
+type serviceRow struct {
+	name, team, state, alert string
+	priority                 int
+	monitorID                int64
+}
+type stripSet [3][]float64
+
 type incidentView struct {
 	ctx                                   *appCtx
 	w, h, cur, page, compare, gen, scroll int
@@ -31,16 +37,18 @@ type incidentView struct {
 	rosterErr                             string
 }
 type serviceResult struct {
-	gen  int
-	rows []serviceRow
-	note string
+	monitors []datadog.Monitor
+	gen      int
+	rows     []serviceRow
+	note     string
 }
 type evidence struct {
 	gen                      int
 	at                       time.Time
 	name                     string
 	current, base            [3]string
-	plot                     string
+	plots                    stripSet
+	from, to                 time.Time
 	changes, logs, waterfall []string
 	warnings                 []string
 	lastDeploy               string
@@ -61,7 +69,7 @@ func newIncident(c *appCtx, id string, traces bool) screen {
 func (v *incidentView) Title() string    { return "Incident" }
 func (v *incidentView) SetSize(w, h int) { v.w, v.h = w, h }
 func (v *incidentView) Hints() []hint {
-	return []hint{{"↑↓", "service"}, {"←→", "view"}, {"b", "compare"}, {"F", "scope"}, {"r", "reload"}, {"J/K", "scroll"}, {"T", "trace ID"}, {"s", "split"}}
+	return []hint{{"1/2/3", "changes, logs, traces"}, {"Esc", "return to Now"}, {"↑↓", "service"}, {"←→", "view"}, {"b", "compare"}, {"F", "scope"}, {"r", "reload"}, {"J/K", "scroll"}, {"T", "trace ID"}, {"s", "split"}}
 }
 func (v *incidentView) tick() tea.Cmd {
 	d := time.Minute
@@ -88,11 +96,12 @@ func (v *incidentView) roster() tea.Cmd {
 			wg.Go(func() { catalog, e2 = a.ListServices() })
 		}
 		wg.Wait()
+		r.monitors = mons
 		rows := map[string]serviceRow{}
 		for _, item := range catalog {
 			s := item.Attributes.Schema
 			if s.DDService != "" && (filter.Team == "" || s.Team == filter.Team) && (filter.Service == "" || filter.Service == s.DDService) {
-				rows[s.DDService] = serviceRow{s.DDService, s.Team, "unmonitored"}
+				rows[s.DDService] = serviceRow{name: s.DDService, team: s.Team, state: "unmonitored"}
 			}
 		}
 		for _, m := range mons {
@@ -105,13 +114,18 @@ func (v *incidentView) roster() tea.Cmd {
 			if s.team == "" {
 				s.team = tagValue(m.Tags, "team")
 			}
-			if s.state == "" || s.state == "unmonitored" || stateRank(m.OverallState) < stateRank(s.state) {
-				s.state = m.OverallState
+			priority := 0
+			if m.Priority != nil {
+				priority = *m.Priority
+			}
+			if s.state == "" || s.state == "unmonitored" || stateRank(m.OverallState) < stateRank(s.state) ||
+				stateRank(m.OverallState) == stateRank(s.state) && priority > 0 && (s.priority == 0 || priority < s.priority) {
+				s.state, s.priority, s.alert, s.monitorID = m.OverallState, priority, strings.Join(strings.Fields(m.Name), " "), m.ID
 			}
 			rows[name] = s
 		}
 		if filter.Service != "" && rows[filter.Service].name == "" {
-			rows[filter.Service] = serviceRow{filter.Service, filter.Team, "unknown"}
+			rows[filter.Service] = serviceRow{name: filter.Service, team: filter.Team, state: "unknown"}
 		}
 		for _, s := range rows {
 			r.rows = append(r.rows, s)
@@ -120,6 +134,15 @@ func (v *incidentView) roster() tea.Cmd {
 			a, b := r.rows[i], r.rows[j]
 			if stateRank(a.state) != stateRank(b.state) {
 				return stateRank(a.state) < stateRank(b.state)
+			}
+			if a.priority != b.priority {
+				if a.priority == 0 {
+					return false
+				}
+				if b.priority == 0 {
+					return true
+				}
+				return a.priority < b.priority
 			}
 			return a.name < b.name
 		})
@@ -147,10 +170,12 @@ func (v *incidentView) load() tea.Cmd {
 	}
 	api, gen, filter, tr, comp, id, trace, demo := scopedAPI(v.ctx.api, &v.cancel), v.gen, v.ctx.scope, v.ctx.tr, v.compare, v.traceID, v.page == 2, v.ctx.demo
 	filter.Service = svc
+	spanishUI := v.ctx.es
 	return func() tea.Msg {
 		d := &evidence{gen: gen, at: now(), name: svc}
 		f, t := tr.bounds()
 		from, to := time.UnixMilli(f), time.UnixMilli(t)
+		d.from, d.to = from, to
 		var events []datadog.Event
 		var logs *datadog.LogsResponse
 		var errEv, errLog, errMetrics, errBase, errTrace error
@@ -161,7 +186,7 @@ func (v *incidentView) load() tea.Cmd {
 				logs, errLog = api.SearchLogs(filter.logs("status:error"), from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), 25)
 			})
 			if comp != 3 {
-				wg.Go(func() { d.current, d.plot, errMetrics = incidentMetrics(api, filter, from, to, demo) })
+				wg.Go(func() { d.current, d.plots, errMetrics = incidentMetrics(api, filter, from, to, demo) })
 				offset := []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, to.Sub(from)}[comp]
 				wg.Go(func() { d.base, _, errBase = incidentMetrics(api, filter, from.Add(-offset), to.Add(-offset), demo) })
 			}
@@ -170,6 +195,9 @@ func (v *incidentView) load() tea.Cmd {
 			wg.Go(func() { d.waterfall, errTrace = traceRows(api, filter, id, from, to, demo) })
 		}
 		wg.Wait()
+		if spanishUI && demo && len(d.waterfall) > 0 {
+			d.waterfall[0] = "DEMO · traza de ejemplo"
+		}
 		var deployment time.Time
 		for _, e := range events {
 			named := tagValue(e.Tags, "service")
@@ -190,13 +218,14 @@ func (v *incidentView) load() tea.Cmd {
 		if comp == 3 {
 			if deployment.IsZero() {
 				errBase = fmt.Errorf("no deploy found in window")
-				d.current, d.plot, errMetrics = incidentMetrics(api, filter, from, to, demo)
+				d.current, d.plots, errMetrics = incidentMetrics(api, filter, from, to, demo)
 			} else {
 				duration := to.Sub(deployment)
 				if duration < time.Minute {
 					errBase = fmt.Errorf("need one minute after deploy")
 				} else {
-					d.current, d.plot, errMetrics = incidentMetrics(api, filter, deployment, to, demo)
+					d.from = deployment
+					d.current, d.plots, errMetrics = incidentMetrics(api, filter, deployment, to, demo)
 					d.base, _, errBase = incidentMetrics(api, filter, deployment.Add(-duration), deployment, demo)
 				}
 			}
@@ -226,7 +255,7 @@ func deploymentEvent(e datadog.Event) bool {
 	}
 	return strings.EqualFold(tagValue(e.Tags, "source"), "deployment") || strings.EqualFold(tagValue(e.Tags, "category"), "deployment") || strings.HasPrefix(strings.ToLower(e.Title), "deployed ")
 }
-func incidentMetrics(api API, s Scope, from, to time.Time, demo bool) ([3]string, string, error) {
+func incidentMetrics(api API, s Scope, from, to time.Time, demo bool) ([3]string, stripSet, error) {
 	scope := strings.ReplaceAll(s.query(), " ", ",")
 	qs := []string{"sum:trace.http.request.hits{" + scope + "}.as_count()", "sum:trace.http.request.errors{" + scope + "}.as_count()", "p95:trace.http.request{" + scope + "}"}
 	var series []datadog.MetricsSeries
@@ -235,7 +264,7 @@ func incidentMetrics(api API, s Scope, from, to time.Time, demo bool) ([3]string
 		for i, q := range qs {
 			r, e := api.QueryMetrics(q, from.Unix(), to.Unix())
 			if e != nil {
-				return [3]string{}, "", e
+				return [3]string{}, stripSet{}, e
 			}
 			for _, x := range r.Series {
 				x.QueryIndex = i
@@ -245,50 +274,90 @@ func incidentMetrics(api API, s Scope, from, to time.Time, demo bool) ([3]string
 	} else {
 		r, e := api.QueryMetrics(strings.Join(qs, ","), from.Unix(), to.Unix())
 		if e != nil {
-			return [3]string{}, "", e
+			return [3]string{}, stripSet{}, e
 		}
 		series = r.Series
 	}
-	var sum [3]float64
-	var n [3]int
-	var lat []float64
-	var peak float64
+	return signalSeries(series, from, to)
+}
+
+// Align all series by timestamp. Missing samples stay empty so an absent
+// error count never becomes a measured 0% and gaps are not interpolated.
+func signalSeries(series []datadog.MetricsSeries, from, to time.Time) ([3]string, stripSet, error) {
+	type bucket struct {
+		values [3]float64
+		count  [3]int
+	}
+	byTime := map[int64]*bucket{}
+	var times []int64
+	var sums [3]float64
+	var counts [3]int
 	for _, sr := range series {
 		k := sr.QueryIndex
-		if k < 0 || k > 2 {
+		if k < 0 || k >= 3 {
 			continue
 		}
-		for _, p := range sr.Pointlist {
-			if len(p) < 2 || math.IsNaN(p[1]) {
+		for _, pt := range sr.Pointlist {
+			if len(pt) < 2 || math.IsNaN(pt[0]) || math.IsInf(pt[0], 0) {
 				continue
 			}
-			sum[k] += p[1]
-			n[k]++
-			if k == 2 {
-				lat = append(lat, p[1])
-				peak = max(peak, p[1])
+			t := int64(pt[0])
+			b := byTime[t]
+			if b == nil {
+				b = &bucket{}
+				byTime[t] = b
+				times = append(times, t)
 			}
+			if math.IsNaN(pt[1]) || math.IsInf(pt[1], 0) || pt[1] < 0 {
+				continue
+			}
+			b.values[k] += pt[1]
+			b.count[k]++
+			sums[k] += pt[1]
+			counts[k]++
+		}
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	var plots stripSet
+	var matchedHits, matchedErrors float64
+	for _, t := range times {
+		b := byTime[t]
+		v := [3]float64{math.NaN(), math.NaN(), math.NaN()}
+		if b.count[0] > 0 {
+			v[0] = b.values[0]
+			if b.count[1] > 0 && v[0] > 0 {
+				v[1] = 100 * b.values[1] / v[0]
+				matchedHits += v[0]
+				matchedErrors += b.values[1]
+			}
+		}
+		if b.count[2] > 0 {
+			v[2] = b.values[2] * 1000 / float64(b.count[2])
+		}
+		for k := range v {
+			plots[k] = append(plots[k], v[k])
 		}
 	}
 	out := [3]string{"—", "—", "—"}
-	if n[0] > 0 {
-		out[0] = fmt.Sprintf("%.1f/s", sum[0]/max(1, to.Sub(from).Seconds()))
+	if counts[0] > 0 {
+		out[0] = fmt.Sprintf("%.1f/s", sums[0]/max(1, to.Sub(from).Seconds()))
 	}
-	if n[1] > 0 && sum[0] > 0 {
-		out[1] = fmt.Sprintf("%.2f%%", sum[1]*100/sum[0])
+	if matchedHits > 0 {
+		out[1] = fmt.Sprintf("%.2f%%", 100*matchedErrors/matchedHits)
 	}
-	if n[2] > 0 {
-		out[2] = fmt.Sprintf("%.0fms", 1000*sum[2]/float64(n[2]))
+	if counts[2] > 0 {
+		ms := sums[2] * 1000 / float64(counts[2])
+		out[2] = fmt.Sprintf("%.0f ms", ms)
+		if ms >= 1000 {
+			out[2] = fmt.Sprintf("%.2f s", ms/1000)
+		}
 	}
-	var plot strings.Builder
-	for i := 0; i < min(40, len(lat)); i++ {
-		plot.WriteRune([]rune("▁▂▃▄▅▆▇█")[max(0, min(7, int(7*lat[i*len(lat)/min(40, len(lat))]/max(.000001, peak))))])
+	if counts[0] == 0 && counts[2] == 0 {
+		return out, plots, fmt.Errorf("no HTTP trace metrics")
 	}
-	if n[0] == 0 && n[2] == 0 {
-		return out, "", fmt.Errorf("no HTTP trace metrics")
-	}
-	return out, plot.String(), nil
+	return out, plots, nil
 }
+
 func traceRows(api API, filter Scope, id string, from, to time.Time, demo bool) ([]string, error) {
 	if demo {
 		if filter.Service != "checkout" {
@@ -384,6 +453,7 @@ func (v *incidentView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		if len(v.services) > v.cur {
 			selected = v.services[v.cur].name
 		}
+		v.ctx.scopeMonitors = m.monitors
 		v.services = m.rows
 		v.rosterErr = m.note
 		v.cur = 0
@@ -409,6 +479,8 @@ func (v *incidentView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		return v, v.tick()
 	case rangeChangedMsg:
 		return v, v.roster()
+	case tea.MouseMsg:
+		return v, v.handlePointer(m)
 	case traceIDMsg:
 		v.traceID = m.id
 		v.page = 2
@@ -423,32 +495,21 @@ func (v *incidentView) Update(msg tea.Msg) (screen, tea.Cmd) {
 			if m.String() == "k" || m.String() == "up" {
 				delta = -1
 			}
-			v.cur = max(0, min(len(v.services)-1, v.cur+delta))
-			v.traceID = ""
-			if v.cancel != nil {
-				v.cancel()
-			}
-			v.gen++
-			g := v.gen
-			v.loading = true
-			v.detail = nil
-			return v, tickFn(200*time.Millisecond, func(time.Time) tea.Msg { return selectService{g} })
+			return v, v.selectRow(v.cur + delta)
+		case "1", "2", "3":
+			return v, v.selectPage(int(m.Runes[0] - '1'))
 		case "J":
 			v.scroll++
 		case "K":
 			v.scroll = max(0, v.scroll-1)
 		case "left", "h", "right", "l", "s":
-			if m.String() == "s" {
-				v.page = 3
-			} else if m.String() == "left" || m.String() == "h" {
-				v.page = (v.page + 3) % 4
-			} else {
-				v.page = (v.page + 1) % 4
+			page := 3
+			if m.String() == "left" || m.String() == "h" {
+				page = (v.page + 3) % 4
+			} else if m.String() != "s" {
+				page = (v.page + 1) % 4
 			}
-			v.scroll = 0
-			if v.page == 2 && (v.detail == nil || len(v.detail.waterfall) == 0) {
-				return v, v.load()
-			}
+			return v, v.selectPage(page)
 		case "b":
 			v.compare = (v.compare + 1) % len(comparisons)
 			return v, v.load()
@@ -468,89 +529,32 @@ func (v *incidentView) Update(msg tea.Msg) (screen, tea.Cmd) {
 
 type traceIDMsg struct{ id string }
 
-func (v *incidentView) View() string {
-	var lines []string
-	if v.loading {
-		lines = append(lines, " "+sAccent().Render("Loading evidence…"))
+func (v *incidentView) selectRow(index int) tea.Cmd {
+	if len(v.services) == 0 {
+		return nil
 	}
-	if v.rosterErr != "" {
-		lines = append(lines, " "+fg(th.yellow).Render("PARTIAL · "+v.rosterErr))
+	index = max(0, min(len(v.services)-1, index))
+	if v.cur == index {
+		return nil
 	}
-	if len(v.services) == 0 && !v.loading && v.traceID == "" {
-		lines = append(lines, " No matching service. Press F to choose a service or clear the scope.")
+	v.cur = index
+	v.traceID = ""
+	v.scroll = 0
+	if v.cancel != nil {
+		v.cancel()
 	}
-	if len(v.services) > 0 {
-		s := v.services[v.cur]
-		lines = append(lines, spread(" "+sBold().Render(s.name)+" · team "+s.team+" · "+stateIcon(s.state)+" "+s.state, fmt.Sprintf(" %d/%d ", v.cur+1, len(v.services)), v.w))
-		var nav []string
-		for i := max(0, v.cur-2); i < min(len(v.services), v.cur+4); i++ {
-			label := v.services[i].name
-			if i == v.cur {
-				label = sAccent().Render("▸" + label)
-			}
-			nav = append(nav, label)
-		}
-		lines = append(lines, " "+strings.Join(nav, "  "))
+	v.gen++
+	g := v.gen
+	v.loading = true
+	v.detail = nil
+	return tickFn(180*time.Millisecond, func(time.Time) tea.Msg { return selectService{g} })
+}
+
+func (v *incidentView) selectPage(page int) tea.Cmd {
+	v.page = page
+	v.scroll = 0
+	if page == 2 && (v.detail == nil || len(v.detail.waterfall) == 0) {
+		return v.load()
 	}
-	d := v.detail
-	if d == nil {
-		return frame(strings.Join(lines, "\n"), v.w, v.h)
-	}
-	freshness := "updated " + age(d.at)
-	if now().Sub(d.at) > 2*time.Minute {
-		freshness = "STALE · " + age(d.at)
-	}
-	lines = append(lines, spread(" Compare · "+comparisons[v.compare], freshness+" ", v.w))
-	if d.lastDeploy != "" {
-		lines = append(lines, " Deploy · "+d.lastDeploy)
-	}
-	for _, note := range d.warnings {
-		lines = append(lines, " "+fg(th.yellow).Render("△ "+note))
-	}
-	var tabs []string
-	for i, x := range sections {
-		if i == v.page {
-			x = sAccent().Render("[" + x + "]")
-		}
-		tabs = append(tabs, x)
-	}
-	lines = append(lines, " "+strings.Join(tabs, "   "), sFaint().Render(strings.Repeat(gRule, max(1, v.w))))
-	var signals []string
-	for i, n := range []string{"Traffic", "Errors", "Mean p95"} {
-		a, b := d.current[i], d.base[i]
-		if a == "" {
-			a = "—"
-		}
-		if b == "" {
-			b = "—"
-		}
-		signals = append(signals, fmt.Sprintf(" %-9s %9s  vs %9s", n, a, b))
-	}
-	signals = append(signals, " "+fg(th.cyan).Render(d.plot))
-	detail := [][]string{d.changes, d.logs, d.waterfall, d.logs}[v.page]
-	if len(detail) == 0 {
-		detail = []string{"No matching " + strings.ToLower(sections[[]int{0, 1, 2, 1}[v.page]]) + " in this window"}
-	}
-	v.scroll = min(v.scroll, max(0, len(detail)-1))
-	detail = detail[v.scroll:]
-	if v.page == 3 && v.w >= 78 {
-		width := min(46, v.w/2)
-		for i := 0; i < min(v.h, max(len(detail), len(signals))); i++ {
-			a, b := "", ""
-			if i < len(signals) {
-				a = signals[i]
-			}
-			if i < len(detail) {
-				b = detail[i]
-			}
-			lines = append(lines, fit(a, width)+sFaint().Render("│")+" "+b)
-		}
-	} else {
-		lines = append(lines, signals...)
-		lines = append(lines, "")
-		for _, s := range detail[:min(len(detail), max(v.h, 0))] {
-			lines = append(lines, " "+s)
-		}
-	}
-	return frame(strings.Join(lines, "\n"), v.w, v.h)
+	return nil
 }

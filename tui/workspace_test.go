@@ -89,7 +89,7 @@ func TestIncidentScreens(t *testing.T) {
 			h.expect("checkout")
 			h.keys("W")
 			h.screen()
-			h.keys("1")
+			h.keys("<esc>")
 			h.expect("Alerting")
 			h.keys("4")
 			h.screen()
@@ -153,7 +153,7 @@ func TestWaterfallAndLiveCursor(t *testing.T) {
 }
 
 func BenchmarkIncidentView(b *testing.B) {
-	v := &incidentView{w: 100, h: 30, page: 3, ctx: &appCtx{}, services: []serviceRow{{"api", "web", "Alert"}}, detail: &evidence{at: time.Now(), name: "api", logs: []string{"test event", "another event"}}}
+	v := &incidentView{w: 100, h: 30, page: 3, ctx: &appCtx{}, services: []serviceRow{{name: "api", team: "web", state: "Alert"}}, detail: &evidence{at: time.Now(), name: "api", logs: []string{"test event", "another event"}}}
 	b.ReportAllocs()
 	for b.Loop() {
 		_ = v.View()

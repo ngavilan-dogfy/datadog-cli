@@ -13,7 +13,8 @@ import (
 )
 
 type prefs struct {
-	Charts string `json:"charts,omitempty"` // braille | blocks
+	Language string `json:"incident_language,omitempty"`
+	Charts   string `json:"charts,omitempty"` // braille | blocks
 }
 
 func path() string { return filepath.Join(config.Dir(), "ui.json") }
@@ -67,4 +68,12 @@ func VizStyle() viz.Style {
 		return viz.Braille
 	}
 	return viz.Blocks
+}
+
+// IncidentLanguage lets the workspace follow the terminal by default.
+func IncidentLanguage() string {
+	if s := os.Getenv("DATADOG_UI_LANG"); s != "" {
+		return strings.ToLower(s)
+	}
+	return load().Language
 }

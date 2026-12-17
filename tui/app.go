@@ -36,6 +36,7 @@ type hint struct{ key, label string }
 
 // appCtx is what screens share.
 type appCtx struct {
+	es          bool
 	active      int
 	scope       Scope
 	saved       savedQueries
@@ -55,6 +56,7 @@ type appCtx struct {
 	demo        bool // made-up data: no links, no hand-offs
 	readOnly    bool // the profile may only read: no muting
 
+	scopeMonitors []datadog.Monitor
 	// shared lists, for the command palette
 	dashboards []datadog.DashboardSummary
 	monitors   []datadog.Monitor
@@ -62,6 +64,7 @@ type appCtx struct {
 
 // Options configures the UI at start.
 type Options struct {
+	Language            string
 	Scope               Scope
 	Agent               string
 	OnCall, KeepHistory bool
@@ -170,6 +173,7 @@ func New(api API, opts Options) *Model {
 	ctx := &appCtx{api: api, site: opts.Site, profile: opts.Profile, tr: timeRange{span: time.Hour},
 		style: uiprefs.VizStyle(), update: opts.UpdateNotes, demo: opts.Demo, readOnly: opts.ReadOnly}
 	ctx.scope, ctx.agent, ctx.keepHistory, ctx.onCall = opts.Scope, opts.Agent, opts.KeepHistory, opts.OnCall
+	ctx.es = opts.Language == "es" || opts.Language == "" && spanish()
 	ctx.readSaved()
 	m := &Model{ctx: ctx, opts: opts}
 	m.tabs = []*tab{
@@ -366,6 +370,14 @@ func (m *Model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 	if m.typing() {
 		return nil, false
 	}
+	if _, ok := m.top().(*incidentView); ok {
+		switch k.String() {
+		case "1", "2", "3":
+			return nil, false
+		case "esc":
+			return m.activate(0), true
+		}
+	}
 	switch k.String() {
 	case "q":
 		if len(m.tabs[m.active].stack) > 1 {
@@ -442,6 +454,9 @@ func (m *Model) View() string {
 }
 
 func (m *Model) header() string {
+	if v, ok := m.top().(*incidentView); ok {
+		return v.banner(m.w)
+	}
 	left := " " + pill("datadog", th.accent)
 	if m.ctx.demo {
 		left += " " + pill("DEMO", th.yellow)
@@ -481,6 +496,9 @@ func (m *Model) header() string {
 }
 
 func (m *Model) footer() string {
+	if v, ok := m.top().(*incidentView); ok {
+		return v.shortcuts(m.w, m.toast)
+	}
 	var parts []string
 	for _, h := range m.top().Hints() {
 		parts = append(parts, sAccent().Render(h.key)+" "+sMuted().Render(h.label))
