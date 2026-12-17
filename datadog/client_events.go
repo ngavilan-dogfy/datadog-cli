@@ -2,6 +2,7 @@ package datadog
 
 import (
 	"encoding/json"
+	"fmt"
 	"strconv"
 	"strings"
 	"time"
@@ -61,6 +62,7 @@ func (c *Client) SearchEvents(query, from, to string, limit int) ([]EventV2, err
 	}
 	var out []EventV2
 	cursor := ""
+	cursors := map[string]bool{}
 	for len(out) < limit {
 		page := map[string]interface{}{"limit": min(1000, limit-len(out))}
 		if cursor != "" {
@@ -92,6 +94,10 @@ func (c *Client) SearchEvents(query, from, to string, limit int) ([]EventV2, err
 			}
 		}
 		cursor = resp.Meta.Page.After
+		if cursor != "" && cursors[cursor] {
+			return out, fmt.Errorf("repeated event cursor")
+		}
+		cursors[cursor] = true
 		if cursor == "" || len(resp.Data) == 0 {
 			break
 		}

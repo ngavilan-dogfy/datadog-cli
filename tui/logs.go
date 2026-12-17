@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"math"
@@ -19,6 +20,9 @@ import (
 // logsView is a log explorer: a query, a histogram of volume by status,
 // the matching logs and one log's detail — with a live tail.
 type logsView struct {
+	cancel   context.CancelFunc
+	current  API
+	polling  bool
 	ctx      *appCtx
 	query    string
 	draft    string
@@ -54,6 +58,7 @@ type logsHistMsg struct {
 }
 
 type logsLiveMsg struct {
+	err  error
 	gen  int
 	logs []datadog.LogData
 }
@@ -77,7 +82,10 @@ func (v *logsView) Init() tea.Cmd { return v.run() }
 func (v *logsView) run() tea.Cmd {
 	v.gen++
 	v.loading, v.err, v.cur, v.scroll, v.after = true, nil, 0, 0, ""
-	api, q, gen, tr := v.ctx.api, v.query, v.gen, v.ctx.tr
+	v.current = scopedAPI(v.ctx.api, &v.cancel)
+	v.ctx.remember("logs", v.query, false)
+	v.polling = false
+	api, q, gen, tr := v.current, v.ctx.scope.logs(v.query), v.gen, v.ctx.tr
 	from, to := tr.bounds()
 	fetch := func() tea.Msg {
 		resp, err := api.SearchLogsCursor(q, strconv.FormatInt(from, 10), strconv.FormatInt(to, 10), 100, "")
@@ -86,12 +94,15 @@ func (v *logsView) run() tea.Cmd {
 		}
 		return logsMsg{gen: gen, logs: resp.Data, after: resp.Meta.Page.After}
 	}
+	if v.live {
+		return tea.Batch(fetch, v.histogram(), v.liveTick())
+	}
 	return tea.Batch(fetch, v.histogram())
 }
 
 // histogram asks for the volume by status, about one bar per column.
 func (v *logsView) histogram() tea.Cmd {
-	api, q, gen, tr, cols := v.ctx.api, v.query, v.gen, v.ctx.tr, max(20, v.w-8)
+	api, q, gen, tr, cols := v.current, v.ctx.scope.logs(v.query), v.gen, v.ctx.tr, max(20, v.w-8)
 	v.histCols = cols
 	from, to := tr.bounds()
 	return func() tea.Msg {
@@ -113,7 +124,7 @@ func (v *logsView) loadMore() tea.Cmd {
 		return nil
 	}
 	v.more = true
-	api, q, gen, after := v.ctx.api, v.query, v.gen, v.after
+	api, q, gen, after := v.current, v.ctx.scope.logs(v.query), v.gen, v.after
 	from, to := v.ctx.tr.bounds()
 	return func() tea.Msg {
 		resp, err := api.SearchLogsCursor(q, strconv.FormatInt(from, 10), strconv.FormatInt(to, 10), 100, after)
@@ -131,19 +142,39 @@ func (v *logsView) liveTick() tea.Cmd {
 
 // poll fetches what arrived since the newest log shown.
 func (v *logsView) poll() tea.Cmd {
-	api, q, gen := v.ctx.api, v.query, v.gen
+	if v.polling {
+		return nil
+	}
+	v.polling = true
+	api, q, gen := v.current, v.ctx.scope.logs(v.query), v.gen
 	since := now().Add(-2 * time.Minute)
 	if len(v.logs) > 0 {
 		if t, err := time.Parse(time.RFC3339Nano, v.logs[0].Attributes.Timestamp); err == nil {
-			since = t.Add(time.Millisecond)
+			since = t.Add(-2 * time.Second)
 		}
 	}
 	return func() tea.Msg {
 		resp, err := api.SearchLogs(q, strconv.FormatInt(since.UnixMilli(), 10), "now", 100)
 		if err != nil {
-			return logsLiveMsg{gen: gen}
+			return logsLiveMsg{gen: gen, err: err}
 		}
-		return logsLiveMsg{gen: gen, logs: resp.Data}
+		result := resp.Data
+		next := resp.Meta.Page.After
+		for next != "" && len(result) < 2000 {
+			more, err := api.SearchLogsCursor(q, strconv.FormatInt(since.UnixMilli(), 10), "now", min(500, 2000-len(result)), next)
+			if err != nil {
+				return logsLiveMsg{gen: gen, err: err}
+			}
+			if len(more.Data) == 0 || more.Meta.Page.After == next {
+				return logsLiveMsg{gen: gen, err: fmt.Errorf("incomplete live stream, narrow the query")}
+			}
+			result = append(result, more.Data...)
+			next = more.Meta.Page.After
+		}
+		if next != "" {
+			return logsLiveMsg{gen: gen, err: fmt.Errorf("over 2000 logs per refresh, narrow the query")}
+		}
+		return logsLiveMsg{gen: gen, logs: result}
 	}
 }
 
@@ -178,7 +209,18 @@ func (v *logsView) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return v, tea.Batch(v.poll(), v.liveTick())
 		}
 	case logsLiveMsg:
-		if msg.gen != v.gen || len(msg.logs) == 0 {
+		if msg.gen == v.gen {
+			v.polling = false
+		}
+		if msg.gen != v.gen || !v.live {
+			return v, nil
+		}
+		if msg.err != nil {
+			v.live = false
+			v.err = msg.err
+			return v, toast("Live tail paused: "+msg.err.Error(), toastErr)
+		}
+		if len(msg.logs) == 0 {
 			return v, nil
 		}
 		seen := map[string]bool{}
@@ -188,6 +230,7 @@ func (v *logsView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		var fresh []datadog.LogData
 		for _, l := range msg.logs {
 			if !seen[l.ID] {
+				seen[l.ID] = true
 				fresh = append(fresh, l)
 			}
 		}
@@ -200,6 +243,7 @@ func (v *logsView) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 		if len(v.logs) > 2000 {
 			v.logs = v.logs[:2000]
+			v.cur = min(v.cur, len(v.logs)-1)
 		}
 	case rangeChangedMsg:
 		return v, v.run()
@@ -254,7 +298,7 @@ func (v *logsView) key(k tea.KeyMsg) (screen, tea.Cmd) {
 			v.dscroll++
 			return v, nil
 		}
-		v.cur = min(len(v.logs)-1, v.cur+1)
+		v.cur = max(0, min(len(v.logs)-1, v.cur+1))
 		if v.cur >= len(v.logs)-10 {
 			return v, v.loadMore()
 		}
@@ -266,7 +310,7 @@ func (v *logsView) key(k tea.KeyMsg) (screen, tea.Cmd) {
 		v.cur = max(0, v.cur-1)
 	case "J", "n":
 		if v.detail {
-			v.cur, v.dscroll = min(len(v.logs)-1, v.cur+1), 0
+			v.cur, v.dscroll = max(0, min(len(v.logs)-1, v.cur+1)), 0
 			return v, nil
 		}
 		return v, v.loadMore()
@@ -287,6 +331,11 @@ func (v *logsView) key(k tea.KeyMsg) (screen, tea.Cmd) {
 		}
 	case "L":
 		v.live = !v.live
+		v.gen++
+		v.polling = false
+		v.loading = false
+		v.more = false
+		v.err = nil
 		if v.live {
 			return v, tea.Batch(v.poll(), v.liveTick(), toast("Live tail on — new logs every 3 s", toastInfo))
 		}

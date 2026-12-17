@@ -85,7 +85,7 @@ func (l *dashList) Update(msg tea.Msg) (screen, tea.Cmd) {
 					l.apply()
 				}
 			case "down", "ctrl+n":
-				l.cur = min(len(l.shown)-1, l.cur+1)
+				l.cur = max(0, min(len(l.shown)-1, l.cur+1))
 			case "up", "ctrl+p":
 				l.cur = max(0, l.cur-1)
 			default:
@@ -100,7 +100,7 @@ func (l *dashList) Update(msg tea.Msg) (screen, tea.Cmd) {
 		case "/":
 			l.editing = true
 		case "down", "j":
-			l.cur = min(len(l.shown)-1, l.cur+1)
+			l.cur = max(0, min(len(l.shown)-1, l.cur+1))
 		case "up", "k":
 			l.cur = max(0, l.cur-1)
 		case "g", "home":

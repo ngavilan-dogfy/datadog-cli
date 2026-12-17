@@ -57,7 +57,7 @@ Examples:
 	Args: cobra.NoArgs,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		now := time.Now()
-		from, err := parseWhen(finopsSince, now)
+		from, _, err := (windowFlags{since: finopsSince}).resolveAt(now)
 		if err != nil {
 			return fmt.Errorf("invalid --since %q: %w", finopsSince, err)
 		}
@@ -236,13 +236,13 @@ type finOpsProductCost struct {
 }
 
 type finOpsCostSummary struct {
-	CurrentMonth        string              `json:"current_month"`
-	CurrentCostUSD      float64             `json:"current_cost_usd"`
-	ProjectedMonthUSD   float64             `json:"projected_month_usd,omitempty"`
-	PreviousMonth       string              `json:"previous_month,omitempty"`
-	PreviousCostUSD     float64             `json:"previous_cost_usd,omitempty"`
-	ProjectedDeltaPct   *float64            `json:"projected_delta_pct,omitempty"`
-	Products            []finOpsProductCost `json:"products,omitempty"`
+	CurrentMonth      string              `json:"current_month"`
+	CurrentCostUSD    float64             `json:"current_cost_usd"`
+	ProjectedMonthUSD float64             `json:"projected_month_usd,omitempty"`
+	PreviousMonth     string              `json:"previous_month,omitempty"`
+	PreviousCostUSD   float64             `json:"previous_cost_usd,omitempty"`
+	ProjectedDeltaPct *float64            `json:"projected_delta_pct,omitempty"`
+	Products          []finOpsProductCost `json:"products,omitempty"`
 }
 
 type finOpsUsageRow struct {
@@ -256,13 +256,13 @@ type finOpsUsageRow struct {
 }
 
 type finOpsLogService struct {
-	Service   string  `json:"service"`
-	Total     int     `json:"total"`
-	SharePct  float64 `json:"share_pct"`
-	Errors    int     `json:"errors"`
-	Warns     int     `json:"warns"`
-	Noise     int     `json:"noise"` // info + debug + ok + notice
-	NoisePct  float64 `json:"noise_pct"`
+	Service  string  `json:"service"`
+	Total    int     `json:"total"`
+	SharePct float64 `json:"share_pct"`
+	Errors   int     `json:"errors"`
+	Warns    int     `json:"warns"`
+	Noise    int     `json:"noise"` // info + debug + ok + notice
+	NoisePct float64 `json:"noise_pct"`
 }
 
 type finOpsMetric struct {

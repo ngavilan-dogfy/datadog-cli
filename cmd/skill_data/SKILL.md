@@ -16,9 +16,12 @@ allowed-tools: >-
   Bash(datadog investigate:*), Bash(datadog find:*), Bash(datadog triage:*),
   Bash(datadog finops:*), Bash(datadog costs:*), Bash(datadog cost:*),
   Bash(datadog errors:*), Bash(datadog containers:*), Bash(datadog pods:*),
-  Bash(datadog deploy verify:*), Bash(datadog monitors wait:*),
+  Bash(datadog deploy verify:*), Bash(datadog deploy compare:*), Bash(datadog monitors wait:*),
+  Bash(datadog dependencies:*), Bash(datadog diagnose:*), Bash(datadog incident timeline:*),
+  Bash(datadog incident postmortem:*),
   Bash(datadog read:*), Bash(datadog trace:*), Bash(datadog traces:*),
-  Bash(datadog logs:*), Bash(datadog metrics:*), Bash(datadog monitors:*),
+  Bash(datadog logs:*), Bash(datadog metrics:*), Bash(datadog monitors --*), Bash(datadog monitors show:*), Bash(datadog monitors search:*),
+  Bash(datadog monitors review:*), Bash(datadog monitors optimize:*), Bash(datadog monitors explain:*),
   Bash(datadog dashboards read:*), Bash(datadog dashboards export:*),
   Bash(datadog dashboards --*), Bash(datadog dashboards update * --dry-run*),
   Bash(datadog notebooks create * --dry-run*), Bash(datadog services:*), Bash(datadog coverage:*),
@@ -68,6 +71,22 @@ claim. **Never change anything in Datadog without an explicit yes.**
    repeating them.
 6. **Don't loop.** The client already retries 429s (respecting
    `X-RateLimit-Reset`) and 5xx on reads.
+
+## Focused reads and safety
+
+- Start broad incidents with `datadog triage --summary-only --redact`.
+  Inspect `errors`, `partial` and `could_not_check` before making a claim.
+  Use `--fields id,name,state --compact` on monitor lists.
+- Use `datadog doctor --perf --json` for latency, retries and scope failures.
+  Use `--no-cache` to bypass the five-minute metadata cache. Limit automated
+  investigations with `--timeout 30s --max-requests 40`.
+- All Datadog writes accept `--dry-run`. Generic previews show targets
+  and flags only. A preview never authorizes a change. `--explain` is local.
+- For release gates, exit 0 means healthy, 1 means unknown or failed reads,
+  and 2 means degraded. Treat missing data as unknown. Do not retry writes.
+- Incident hand-offs, dependencies and costs are covered in
+  `references/operations.md`. The TUI supports `--agent codex` and
+  `--tab incident`. Keep sensitive log contents out of prompts and tickets.
 
 ## 2. Start here
 

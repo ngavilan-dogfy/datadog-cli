@@ -122,6 +122,7 @@ Examples:
 			}
 		}
 
+		var errorCount int
 		var mu sync.Mutex
 		var wg sync.WaitGroup
 		fail := func(section string, err error) {
@@ -155,7 +156,7 @@ Examples:
 			var mwg sync.WaitGroup
 			for i, hit := range res.Monitors {
 				enriched[i] = triageMonitor{MonitorSearchHit: hit}
-				if i >= 10 {
+				if i >= 10 || summaryOnly {
 					continue
 				}
 				mwg.Add(1)
@@ -232,6 +233,17 @@ Examples:
 					parts = append(parts, "env:"+triageEnv)
 				}
 				q = strings.Join(parts, " ")
+			}
+			if summaryOnly {
+				res, err := client.AggregateLogs(q, fromStr, toStr, nil, 1)
+				if err != nil {
+					fail("error_logs", err)
+					return
+				}
+				for _, b := range res.Data.Buckets {
+					errorCount += bucketCount(b)
+				}
+				return
 			}
 			res, err := client.SearchLogs(q, fromStr, toStr, triageLimit)
 			if err != nil {
@@ -313,6 +325,9 @@ Examples:
 			"pipelines":         len(snap.Pipelines),
 			"downtimes_active":  len(snap.DowntimesActive),
 		}
+		if summaryOnly {
+			snap.Summary["error_logs"] = errorCount
+		}
 		if snap.HostTotals != nil {
 			snap.Summary["hosts_up"] = snap.HostTotals.TotalUp
 			snap.Summary["hosts_total"] = snap.HostTotals.TotalActive
@@ -321,6 +336,9 @@ Examples:
 			snap.Errors = nil
 		}
 
+		if len(snap.Errors) >= 10 {
+			return fmt.Errorf("triage unavailable: all ten sources failed")
+		}
 		if triageJSON || !isTTY() || triagePlain {
 			return printJSON(snap)
 		}
@@ -330,38 +348,8 @@ Examples:
 }
 
 func resolveTriageWindow() (time.Time, time.Time, error) {
-	if triageFrom != "" && triageTo != "" {
-		f, err := parseDate(triageFrom)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--from: %w", err)
-		}
-		t, err := parseDate(triageTo)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--to: %w", err)
-		}
-		return f, t, nil
-	}
-	if triageAround != "" {
-		center, err := parseDate(triageAround)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--around: %w", err)
-		}
-		w := triageWindow
-		if w == 0 {
-			w = 10 * time.Minute
-		}
-		return center.Add(-w / 2), center.Add(w / 2), nil
-	}
-	lookback := time.Hour
-	if triageSince != "" {
-		d, err := parseDuration(triageSince)
-		if err != nil {
-			return time.Time{}, time.Time{}, fmt.Errorf("--since: %w", err)
-		}
-		lookback = d
-	}
-	to := time.Now()
-	return to.Add(-lookback), to, nil
+	w := windowFlags{since: triageSince, from: triageFrom, to: triageTo, around: triageAround, window: triageWindow.String(), def: time.Hour}
+	return w.resolve()
 }
 
 func printTriageTTY(snap triageSnapshot) {

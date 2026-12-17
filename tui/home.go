@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strings"
@@ -18,6 +19,8 @@ import (
 // changed recently. Everything loads in parallel; enter opens the monitor.
 
 type home struct {
+	cancel  context.CancelFunc
+	gen     int
 	ctx     *appCtx
 	data    *homeData
 	loading bool
@@ -26,6 +29,7 @@ type home struct {
 }
 
 type homeData struct {
+	gen       int
 	at        time.Time
 	mons      []datadog.Monitor
 	muted     map[int64][]string
@@ -50,13 +54,19 @@ func (h *home) Title() string     { return "Now" }
 func (h *home) SetSize(w, hh int) { h.w, h.h = w, hh }
 
 func (h *home) Init() tea.Cmd {
-	return tea.Batch(h.load(), tickFn(60*time.Second, func(time.Time) tea.Msg { return homeTickMsg{} }))
+	d := time.Minute
+	if h.ctx.onCall {
+		d = 15 * time.Second
+	}
+	return tea.Batch(h.load(), tickFn(d, func(time.Time) tea.Msg { return homeTickMsg{} }))
 }
 
 func (h *home) load() tea.Cmd {
-	api := h.ctx.api
+	h.gen++
+	api, gen := scopedAPI(h.ctx.api, &h.cancel), h.gen
+	scope := h.ctx.scope
 	return func() tea.Msg {
-		d := &homeData{at: now()}
+		d := &homeData{at: now(), gen: gen}
 		var wg sync.WaitGroup
 		run := func(fn func()) {
 			wg.Add(1)
@@ -69,7 +79,7 @@ func (h *home) load() tea.Cmd {
 		run(func() { d.incidents, d.incErr = api.ListIncidents() })
 		run(func() { d.slos, d.sloErr = api.ListSLOs("") })
 		run(func() {
-			res, err := api.AggregateLogs("status:error", "now-15m", "now", []string{"service"}, 8)
+			res, err := api.AggregateLogs(scope.logs("status:error"), "now-15m", "now", []string{"service"}, 8)
 			if err != nil {
 				d.logErr = err
 				return
@@ -100,7 +110,7 @@ func (h *home) attention() []datadog.Monitor {
 	}
 	var out []datadog.Monitor
 	for _, m := range h.data.mons {
-		if stateRank(m.OverallState) < 3 {
+		if h.ctx.scope.matches(m.Tags) && stateRank(m.OverallState) < 3 {
 			out = append(out, m)
 		}
 	}
@@ -116,13 +126,31 @@ func (h *home) attention() []datadog.Monitor {
 func (h *home) Update(msg tea.Msg) (screen, tea.Cmd) {
 	switch msg := msg.(type) {
 	case homeMsg:
+		if msg.d.gen != 0 && msg.d.gen != h.gen {
+			return h, nil
+		}
 		h.data, h.loading = msg.d, false
 		if msg.d.mons != nil {
 			h.ctx.monitors = msg.d.mons
+			h.ctx.muted = msg.d.muted
+			h.ctx.monitorAt = msg.d.at
 		}
+	case rangeChangedMsg:
+		return h, h.load()
 	case homeTickMsg:
-		return h, tea.Batch(h.load(), tickFn(60*time.Second, func(time.Time) tea.Msg { return homeTickMsg{} }))
+		if h.ctx.active != 0 {
+			return h, tickFn(time.Minute, func(time.Time) tea.Msg { return homeTickMsg{} })
+		}
+		interval := time.Minute
+		if h.ctx.onCall && h.data != nil && h.data.monErr == nil {
+			interval = 15 * time.Second
+		}
+		return h, tea.Batch(h.load(), tickFn(interval, func(time.Time) tea.Msg { return homeTickMsg{} }))
 	case mutedMsg:
+		if h.ctx.active != 0 {
+			h.data = nil
+			return h, nil
+		}
 		if msg.err == nil {
 			return h, h.load()
 		}
@@ -132,19 +160,19 @@ func (h *home) Update(msg tea.Msg) (screen, tea.Cmd) {
 		att := h.attention()
 		switch msg.String() {
 		case "down", "j":
-			h.cur = min(len(att)-1, h.cur+1)
+			h.cur = max(0, min(len(att)-1, h.cur+1))
 		case "up", "k":
 			h.cur = max(0, h.cur-1)
 		case "enter", "l":
-			if h.cur < len(att) {
+			if h.cur >= 0 && h.cur < len(att) {
 				return h, push(newMonitorView(h.ctx, att[h.cur].ID))
 			}
 		case "m":
-			if h.cur < len(att) {
+			if h.cur >= 0 && h.cur < len(att) {
 				return h, openModal(newMutePicker(h.ctx, att[h.cur]))
 			}
 		case "C":
-			if h.cur < len(att) {
+			if h.cur >= 0 && h.cur < len(att) {
 				return h, cmdInvestigate(h.ctx, monitorInvestigation(h.ctx.site, factsOf(att[h.cur], nil)))
 			}
 		case "r":
@@ -164,7 +192,9 @@ func (h *home) View() string {
 	d := h.data
 	counts := map[string]int{}
 	for _, m := range d.mons {
-		counts[monitorState(m.OverallState)]++
+		if h.ctx.scope.matches(m.Tags) {
+			counts[monitorState(m.OverallState)]++
+		}
 	}
 	activeInc := 0
 	for _, i := range d.incidents {
@@ -174,6 +204,9 @@ func (h *home) View() string {
 	}
 	atRisk := 0
 	for _, s := range d.slos {
+		if !h.ctx.scope.matches(s.Tags) {
+			continue
+		}
 		for _, st := range s.OverallStatus {
 			if st.Status == "WARNING" || st.Status == "BREACHED" {
 				atRisk++
@@ -212,7 +245,20 @@ func (h *home) View() string {
 		}
 		out = append(out, fit(line, h.w))
 	}
+	if h.w < 95 {
+		val := func(n int, e error) string {
+			if e != nil {
+				return "?"
+			}
+			return fmt.Sprint(n)
+		}
+		out = []string{fit(" "+fg(th.red).Render("Alerting "+val(counts["Alert"], d.monErr))+"   Warning "+val(counts["Warn"], d.monErr)+"   No data "+val(counts["No Data"], d.monErr), h.w),
+			fit(" Incidents "+val(activeInc, d.incErr)+"   SLOs at risk "+val(atRisk, d.sloErr)+"   Errors 15m "+val(int(d.errTotal), d.logErr), h.w)}
+	}
 	status := sMuted().Render("updated " + age(d.at))
+	if now().Sub(d.at) > 2*time.Minute || d.monErr != nil || d.logErr != nil || d.incErr != nil || d.sloErr != nil || d.evErr != nil {
+		status = fg(th.yellow).Render("STALE / PARTIAL · " + age(d.at))
+	}
 	if h.loading {
 		status = sMuted().Render(spinnerFrames[h.ctx.spin%len(spinnerFrames)] + " refreshing")
 	}

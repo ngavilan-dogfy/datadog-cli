@@ -205,7 +205,12 @@ func (l *monitorList) Typing() bool     { return l.editing }
 func (l *monitorList) SetSize(w, h int) { l.w, l.h = w, h }
 
 func (l *monitorList) Init() tea.Cmd {
-	return tea.Batch(fetchMonitors(l.ctx.api), tickFn(60*time.Second, func(time.Time) tea.Msg { return monTickMsg{} }))
+	fetch := fetchMonitors(l.ctx.api)
+	if l.ctx.monitors != nil && now().Sub(l.ctx.monitorAt) < 30*time.Second {
+		snapshot := monitorsMsg{mons: l.ctx.monitors, muted: l.ctx.muted}
+		fetch = func() tea.Msg { return snapshot }
+	}
+	return tea.Batch(fetch, tickFn(time.Minute, func(time.Time) tea.Msg { return monTickMsg{} }))
 }
 
 func (l *monitorList) rebuild() {
@@ -213,6 +218,9 @@ func (l *monitorList) rebuild() {
 	groups := map[string][]*datadog.Monitor{}
 	for i := range l.mons {
 		m := &l.mons[i]
+		if !l.ctx.scope.matches(m.Tags) {
+			continue
+		}
 		if len(terms) > 0 {
 			hay := fold(m.Name + " " + strings.Join(m.Tags, " ") + " " + m.Type + " " + monitorState(m.OverallState))
 			ok := true
@@ -286,10 +294,22 @@ func (l *monitorList) Update(msg tea.Msg) (screen, tea.Cmd) {
 		}
 		l.err, l.mons, l.muted, l.at = nil, msg.mons, msg.muted, now()
 		l.ctx.monitors = msg.mons
+		l.ctx.muted = msg.muted
+		l.ctx.monitorAt = l.at
 		l.rebuild()
+	case rangeChangedMsg:
+		l.rebuild()
+		return l, nil
 	case monTickMsg:
+		if l.ctx.active != 2 {
+			return l, tickFn(time.Minute, func(time.Time) tea.Msg { return monTickMsg{} })
+		}
 		return l, tea.Batch(fetchMonitors(l.ctx.api), tickFn(60*time.Second, func(time.Time) tea.Msg { return monTickMsg{} }))
 	case mutedMsg:
+		if l.ctx.active != 2 {
+			l.at = time.Time{}
+			return l, nil
+		}
 		if msg.err != nil {
 			return l, toast("Couldn't change the mute: "+msg.err.Error(), toastErr)
 		}
@@ -319,7 +339,7 @@ func (l *monitorList) Update(msg tea.Msg) (screen, tea.Cmd) {
 		case "/":
 			l.editing = true
 		case "down", "j":
-			l.cur = min(len(l.rows)-1, l.cur+1)
+			l.cur = max(0, min(len(l.rows)-1, l.cur+1))
 		case "up", "k":
 			l.cur = max(0, l.cur-1)
 		case "g", "home":

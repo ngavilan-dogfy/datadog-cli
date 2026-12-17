@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -14,11 +15,14 @@ import (
 // dashView shows one dashboard: widgets laid out like in Datadog, data
 // fetched for what's on screen, a focused widget you can zoom into.
 type dashView struct {
-	ctx   *appCtx
-	id    string
-	title string
-	dash  *dashboard
-	err   error
+	cancel     context.CancelFunc
+	requestAPI API
+	generation int
+	ctx        *appCtx
+	id         string
+	title      string
+	dash       *dashboard
+	err        error
 
 	data    map[*widget]*widgetData
 	loading map[*widget]bool
@@ -55,9 +59,10 @@ type dashLoadedMsg struct {
 }
 
 type widgetDataMsg struct {
-	id string
-	w  *widget
-	d  *widgetData
+	generation int
+	id         string
+	w          *widget
+	d          *widgetData
 }
 
 type dashTickMsg struct{ id string }
@@ -206,7 +211,10 @@ func (v *dashView) wantCols(w *widget) int {
 }
 
 func (v *dashView) fetch(w *widget, key string) tea.Cmd {
-	api, id := v.ctx.api, v.id
+	if v.requestAPI == nil {
+		v.requestAPI = scopedAPI(v.ctx.api, &v.cancel)
+	}
+	api, id, gen := v.requestAPI, v.id, v.generation
 	tvars := append([]tvar(nil), v.dash.TVars...)
 	tr := v.ctx.tr
 	cols, rows := v.wantCols(w), max(3, w.h-1)
@@ -219,7 +227,7 @@ func (v *dashView) fetch(w *widget, key string) tea.Cmd {
 			d = &widgetData{}
 		}
 		d.key, d.at, d.cols = key, now(), cols
-		return widgetDataMsg{id: id, w: w, d: d}
+		return widgetDataMsg{id: id, w: w, d: d, generation: gen}
 	}
 }
 
@@ -244,11 +252,15 @@ func (v *dashView) Update(msg tea.Msg) (screen, tea.Cmd) {
 				return v, toast("Can't read "+filepath.Base(v.file)+": "+msg.err.Error(), toastErr)
 			}
 			v.dash, v.err = msg.dash, nil
+			v.generation++
+			v.requestAPI = scopedAPI(v.ctx.api, &v.cancel)
+			v.ctx.scope.bind(v.dash)
 			v.data, v.loading, v.cache = map[*widget]*widgetData{}, map[*widget]bool{}, map[*widget]cachedRender{}
 			v.relayout()
 			return v, tea.Batch(v.fetchVisible(false), toast("Reloaded "+filepath.Base(v.file), toastInfo))
 		}
 		v.dash, v.err = msg.dash, msg.err
+		v.ctx.scope.bind(v.dash)
 		if v.dash != nil {
 			if v.dash.Title != "" {
 				v.title = v.dash.Title
@@ -258,7 +270,7 @@ func (v *dashView) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return v, v.fetchVisible(false)
 		}
 	case widgetDataMsg:
-		if msg.id != v.id {
+		if msg.id != v.id || msg.generation != v.generation {
 			return v, nil
 		}
 		delete(v.loading, msg.w)
@@ -276,12 +288,18 @@ func (v *dashView) Update(msg tea.Msg) (screen, tea.Cmd) {
 			return v, nil
 		}
 		cmds := []tea.Cmd{v.tick()}
-		if v.ctx.tr.end.IsZero() && v.ctx.tr.span <= 2*24*time.Hour {
+		if v.ctx.active == 1 && v.ctx.tr.end.IsZero() && v.ctx.tr.span <= 2*24*time.Hour {
 			v.lastRef = now()
 			cmds = append(cmds, v.fetchVisible(true))
 		}
 		return v, tea.Batch(cmds...)
 	case rangeChangedMsg, tvarsChangedMsg:
+		v.generation++
+		v.requestAPI = scopedAPI(v.ctx.api, &v.cancel)
+		v.loading = map[*widget]bool{}
+		if _, ok := msg.(rangeChangedMsg); ok {
+			v.ctx.scope.bind(v.dash)
+		}
 		v.cache = map[*widget]cachedRender{}
 		return v, v.fetchVisible(false)
 	case resizedMsg:

@@ -29,7 +29,7 @@ func (w *windowFlags) resolve() (time.Time, time.Time, error) {
 	return w.resolveAt(time.Now())
 }
 
-func (w *windowFlags) resolveAt(now time.Time) (time.Time, time.Time, error) {
+func (w windowFlags) resolveAt(now time.Time) (time.Time, time.Time, error) {
 	if w.around != "" {
 		center, err := parseWhen(w.around, now)
 		if err != nil {

@@ -204,16 +204,40 @@ func (c *Client) SearchMonitorsRich(query string, perPage int) (*MonitorSearchRe
 	if perPage <= 0 {
 		perPage = 50
 	}
-	path := fmt.Sprintf("/api/v1/monitor/search?per_page=%d", perPage)
-	if query != "" {
-		path += "&query=" + urlEscape(query)
+	var out MonitorSearchResponse
+	seen := map[int64]bool{}
+	for page := 0; ; page++ {
+		path := fmt.Sprintf("/api/v1/monitor/search?per_page=%d&page=%d", perPage, page)
+		if query != "" {
+			path += "&query=" + urlEscape(query)
+		}
+		data, err := c.do("GET", path, nil)
+		if err != nil {
+			return nil, err
+		}
+		var result MonitorSearchResponse
+		if err = json.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		if page == 0 {
+			out = result
+			out.Monitors = nil
+		}
+		for _, m := range result.Monitors {
+			if seen[m.ID] {
+				return nil, fmt.Errorf("monitor search repeated ID %d", m.ID)
+			}
+			seen[m.ID] = true
+			out.Monitors = append(out.Monitors, m)
+		}
+		if page+1 >= result.Metadata.PageCount {
+			break
+		}
+		if len(result.Monitors) == 0 {
+			return nil, fmt.Errorf("incomplete monitor search page %d", page)
+		}
 	}
-	data, err := c.do("GET", path, nil)
-	if err != nil {
-		return nil, err
-	}
-	var result MonitorSearchResponse
-	return &result, json.Unmarshal(data, &result)
+	return &out, nil
 }
 
 // Tiny helper so callers don't need to import net/url.

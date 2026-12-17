@@ -202,6 +202,10 @@ func TestChartStyleToggleIsRemembered(t *testing.T) {
 // does, charts asked for at a guessed width are asked again at the real one.
 func TestChartsFollowTheRealWidth(t *testing.T) {
 	h := newHarness(t, 140, 40)
+	if h.dd.sawQuery("logs:") {
+		t.Fatal("hidden logs tab fetched during startup")
+	}
+	h.keys("4")
 	h.dd.mu.Lock()
 	logs := h.dd.intervals["status:error"]
 	h.dd.mu.Unlock()

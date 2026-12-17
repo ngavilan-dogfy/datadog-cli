@@ -36,16 +36,24 @@ type hint struct{ key, label string }
 
 // appCtx is what screens share.
 type appCtx struct {
-	api      API
-	site     string
-	style    viz.Style
-	tr       timeRange
-	spin     int
-	update   string // newer release available, if any
-	repos    string // folder with git checkouts (for investigations)
-	profile  string
-	demo     bool // made-up data: no links, no hand-offs
-	readOnly bool // the profile may only read: no muting
+	active      int
+	scope       Scope
+	saved       savedQueries
+	keepHistory bool
+	agent       string
+	onCall      bool
+	monitorAt   time.Time
+	muted       map[int64][]string
+	api         API
+	site        string
+	style       viz.Style
+	tr          timeRange
+	spin        int
+	update      string // newer release available, if any
+	repos       string // folder with git checkouts (for investigations)
+	profile     string
+	demo        bool // made-up data: no links, no hand-offs
+	readOnly    bool // the profile may only read: no muting
 
 	// shared lists, for the command palette
 	dashboards []datadog.DashboardSummary
@@ -54,9 +62,13 @@ type appCtx struct {
 
 // Options configures the UI at start.
 type Options struct {
-	Site      string
-	Profile   string
-	Dashboard string // open this dashboard (id) right away
+	Scope               Scope
+	Agent               string
+	OnCall, KeepHistory bool
+	TraceID             string
+	Site                string
+	Profile             string
+	Dashboard           string // open this dashboard (id) right away
 	// DashboardFile opens a dashboard JSON/YAML file instead, read with
 	// LoadFile, and reloads it whenever the file changes: a live preview
 	// of a dashboard being written.
@@ -69,8 +81,9 @@ type Options struct {
 }
 
 type tab struct {
-	name  string
-	stack []screen
+	started, dirty bool
+	name           string
+	stack          []screen
 }
 
 // Model is the root Bubble Tea model.
@@ -156,6 +169,8 @@ var openURL = func(u string) tea.Cmd {
 func New(api API, opts Options) *Model {
 	ctx := &appCtx{api: api, site: opts.Site, profile: opts.Profile, tr: timeRange{span: time.Hour},
 		style: uiprefs.VizStyle(), update: opts.UpdateNotes, demo: opts.Demo, readOnly: opts.ReadOnly}
+	ctx.scope, ctx.agent, ctx.keepHistory, ctx.onCall = opts.Scope, opts.Agent, opts.KeepHistory, opts.OnCall
+	ctx.readSaved()
 	m := &Model{ctx: ctx, opts: opts}
 	m.tabs = []*tab{
 		{name: "Now", stack: []screen{newHome(ctx)}},
@@ -163,6 +178,7 @@ func New(api API, opts Options) *Model {
 		{name: "Monitors", stack: []screen{newMonitors(ctx)}},
 		{name: "Logs", stack: []screen{newLogs(ctx, "")}},
 		{name: "Metrics", stack: []screen{newMetrics(ctx, "")}},
+		{name: "Incident", stack: []screen{newIncident(ctx, opts.TraceID, opts.Tab == "traces")}},
 	}
 	switch opts.Tab {
 	case "dashboards":
@@ -173,6 +189,8 @@ func New(api API, opts Options) *Model {
 		m.active = 3
 	case "metrics":
 		m.active = 4
+	case "services", "incident", "traces":
+		m.active = 5
 	}
 	switch {
 	case opts.DashboardFile != "" && opts.LoadFile != nil:
@@ -196,13 +214,7 @@ func Run(m *Model) error {
 }
 
 func (m *Model) Init() tea.Cmd {
-	cmds := []tea.Cmd{spinTick()}
-	for _, t := range m.tabs {
-		for _, s := range t.stack {
-			cmds = append(cmds, s.Init())
-		}
-	}
-	return tea.Batch(cmds...)
+	return tea.Batch(spinTick(), m.activate(m.active))
 }
 
 func (m *Model) top() screen {
@@ -252,6 +264,9 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case popMsg:
 		t := m.tabs[m.active]
 		if len(t.stack) > 1 {
+			if v, ok := m.top().(*dashView); ok && v.cancel != nil {
+				v.cancel()
+			}
 			t.stack = t.stack[:len(t.stack)-1]
 		}
 		return m, nil
@@ -262,8 +277,27 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 		m.modal = nil
 		return m, nil
 	case switchTabMsg:
-		m.active = msg.i
-		return m, nil
+		return m, m.activate(msg.i)
+	case scopeMsg:
+		m.ctx.scope = msg.filter
+		for _, t := range m.tabs {
+			t.dirty = true
+		}
+		return m, m.activate(m.active)
+	case recallMsg:
+		if msg.item.Kind == "logs" {
+			v := m.tabs[3].stack[0].(*logsView)
+			v.query = msg.item.Query
+			v.editing = false
+			v.detail = false
+			m.tabs[3].dirty = true
+			return m, m.activate(3)
+		}
+		v := m.tabs[4].stack[0].(*metricsView)
+		v.query = msg.item.Query
+		v.editing = false
+		m.tabs[4].dirty = true
+		return m, m.activate(4)
 	case rangeChangedMsg, tvarsChangedMsg:
 		return m, m.broadcast(msg)
 	case tea.KeyMsg:
@@ -299,7 +333,17 @@ func (m *Model) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *Model) broadcast(msg tea.Msg) tea.Cmd {
 	var cmds []tea.Cmd
-	for _, t := range m.tabs {
+	for index, t := range m.tabs {
+		if !t.started {
+			continue
+		}
+		if index != m.active {
+			switch msg.(type) {
+			case rangeChangedMsg, resizedMsg, tvarsChangedMsg:
+				t.dirty = true
+				continue
+			}
+		}
 		for i, s := range t.stack {
 			ns, cmd := s.Update(msg)
 			t.stack[i] = ns
@@ -336,21 +380,37 @@ func (m *Model) globalKey(k tea.KeyMsg) (tea.Cmd, bool) {
 			return pop, true
 		}
 		return nil, true
-	case "1", "2", "3", "4", "5":
-		m.active = int(k.Runes[0] - '1')
-		return nil, true
+	case "1", "2", "3", "4", "5", "6":
+		return m.activate(int(k.Runes[0] - '1')), true
+	case "F":
+		return openModal(m.filterPicker()), true
+	case "W":
+		m.ctx.onCall = !m.ctx.onCall
+		if m.ctx.onCall {
+			return tea.Batch(m.activate(0), toast("On-call · priority alerts first", toastInfo)), true
+		}
+		return toast("On-call off", toastInfo), true
+	case "H":
+		if _, dash := m.top().(*dashView); !dash {
+			return openModal(m.queryPicker()), true
+		}
+	case "*":
+		switch v := m.top().(type) {
+		case *logsView:
+			return toast(m.ctx.remember("logs", v.query, true), toastInfo), true
+		case *metricsView:
+			return toast(m.ctx.remember("metrics", v.query, true), toastInfo), true
+		}
 	case "tab":
 		if _, ok := m.top().(*dashView); ok {
 			return nil, false
 		}
-		m.active = (m.active + 1) % len(m.tabs)
-		return nil, true
+		return m.activate((m.active + 1) % len(m.tabs)), true
 	case "shift+tab":
 		if _, ok := m.top().(*dashView); ok {
 			return nil, false
 		}
-		m.active = (m.active - 1 + len(m.tabs)) % len(m.tabs)
-		return nil, true
+		return m.activate((m.active - 1 + len(m.tabs)) % len(m.tabs)), true
 	case "?":
 		return openModal(newHelp(m.top().Hints())), true
 	case ":", "ctrl+k":
@@ -386,13 +446,25 @@ func (m *Model) header() string {
 	if m.ctx.demo {
 		left += " " + pill("DEMO", th.yellow)
 	}
+	if m.ctx.onCall {
+		left += " " + pill("ON CALL", th.yellow)
+	}
 	for i, t := range m.tabs {
+		if m.w < 105 && i != m.active {
+			continue
+		}
 		label := string(rune('1'+i)) + " " + t.name
 		if i == m.active {
 			left += " " + fg(th.accent).Bold(true).Render(label)
 		} else {
 			left += " " + sMuted().Render(label)
 		}
+	}
+	if m.w < 105 {
+		left += " " + sMuted().Render("1–6")
+	}
+	if scope := m.ctx.scope.query(); scope != "" {
+		left += " " + fg(th.cyan).Render(scope)
 	}
 	var crumbs []string
 	for _, s := range m.tabs[m.active].stack[1:] {
@@ -401,7 +473,10 @@ func (m *Model) header() string {
 	if len(crumbs) > 0 {
 		left += sMuted().Render("  " + gArrow + " " + strings.Join(crumbs, " "+gArrow+" "))
 	}
-	right := fg(th.cyan).Render(m.ctx.tr.label()) + sMuted().Render("  "+m.ctx.site+" ")
+	right := fg(th.cyan).Render(m.ctx.tr.label())
+	if m.w >= 115 {
+		right += sMuted().Render("  " + m.ctx.site + " ")
+	}
 	return paintBg(spread(left, right, m.w), th.surface)
 }
 

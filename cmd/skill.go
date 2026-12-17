@@ -121,6 +121,21 @@ func resolveSkillTargets(spec string, forInstall bool) ([]skillAgentTarget, stri
 	return out, home, nil
 }
 
+// Codex accepts a narrower frontmatter schema than Claude Code. Preserve
+// the Claude slash-command hint in the shared source and other installs.
+func skillFileForDir(destDir, rel string, data []byte) []byte {
+	if rel != "SKILL.md" || filepath.Base(filepath.Dir(filepath.Dir(destDir))) != ".codex" {
+		return data
+	}
+	lines := bytes.Split(data, []byte("\n"))
+	for i := 1; i < len(lines) && string(lines[i]) != "---"; i++ {
+		if bytes.HasPrefix(lines[i], []byte("argument-hint:")) {
+			return bytes.Join(append(lines[:i], lines[i+1:]...), []byte("\n"))
+		}
+	}
+	return data
+}
+
 func installSkillToDir(destDir string) error {
 	return fs.WalkDir(skillFS, "skill_data", func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
@@ -141,7 +156,7 @@ func installSkillToDir(destDir string) error {
 		if err != nil {
 			return err
 		}
-		return os.WriteFile(target, data, 0o644)
+		return os.WriteFile(target, skillFileForDir(destDir, rel, data), 0o644)
 	})
 }
 
@@ -162,7 +177,7 @@ func skillDirCurrent(destDir string) bool {
 			return nil
 		}
 		got, err := os.ReadFile(filepath.Join(destDir, rel))
-		if err != nil || !bytes.Equal(got, want) {
+		if err != nil || !bytes.Equal(got, skillFileForDir(destDir, rel, want)) {
 			current = false
 		}
 		return nil

@@ -12,9 +12,12 @@ import (
 )
 
 var (
-	uiTab  string
-	uiDemo bool
-	uiFile string
+	uiScope                 tui.Scope
+	uiAgent, uiTrace        string
+	uiOnCall, uiSaveHistory bool
+	uiTab                   string
+	uiDemo                  bool
+	uiFile                  string
 )
 
 var _ tui.API = (*demo.API)(nil)
@@ -24,7 +27,7 @@ var uiCmd = &cobra.Command{
 	Short: "Dashboards, monitors, logs and metrics in your terminal",
 	Long: `An interactive Datadog in your terminal.
 
-Tabs (1-5): Now · Dashboards · Monitors · Logs · Metrics
+Tabs (1-6): Now · Dashboards · Monitors · Logs · Metrics · Incident
 
 Dashboards render like in Datadog — time series, query values, top lists,
 notes, groups, log streams, monitor summaries — with template variables and
@@ -35,7 +38,9 @@ Charts are drawn with braille dots (finer, needs a font with braille) or
 blocks (works everywhere): press B to switch; the choice is remembered.
 
 Keys (press ? inside for the full list, : to jump anywhere):
-  1-5 tabs · t time range · v template variables · ⏎ open/zoom · o browser
+  1-6 tabs · t time · F scope · W on call · * favorite · H history
+  Incident: ↑↓ services · ←→ changes/logs/traces · b compare · s split · T trace
+  v template variables · ⏎ open/zoom · o browser
   r refresh · B chart style · q back/quit
 
 Examples:
@@ -43,17 +48,35 @@ Examples:
   datadog ui abc-def-ghi               # open a dashboard right away
   datadog ui https://app.datadoghq.eu/dashboard/abc-def-ghi/on-call
   datadog ui --tab monitors
+  datadog ui --tab incident --service checkout --env prod --agent codex
+  datadog ui --on-call --team platform
+  datadog ui --tab traces --trace 8202096045573558039
   datadog ui --file new-dashboard.json # preview a dashboard you're writing; reloads on save
   datadog ui --demo                    # try it with a made-up org, no keys needed`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
+		if uiAgent != "claude" && uiAgent != "codex" {
+			return fmt.Errorf("--agent must be codex or claude")
+		}
+		for _, value := range []string{uiScope.Service, uiScope.Env, uiScope.Team} {
+			if value != "" && !validScope.MatchString(value) {
+				return fmt.Errorf("invalid tag %q", value)
+			}
+		}
+		if uiTrace != "" {
+			if _, err := traceIDFromArg(uiTrace); err != nil {
+				return err
+			}
+			uiTrace, _ = traceIDFromArg(uiTrace)
+			uiTab = "traces"
+		}
 		if uiFile != "" {
 			if _, err := readDashboardFile(uiFile); err != nil {
 				return err
 			}
 		}
 		if uiDemo {
-			opts := tui.Options{Site: "demo · acme shop", Profile: "demo", Tab: strings.ToLower(uiTab), Demo: true,
+			opts := tui.Options{Scope: uiScope, Agent: uiAgent, TraceID: uiTrace, OnCall: uiOnCall, KeepHistory: uiSaveHistory, Site: "demo · acme shop", Profile: "demo", Tab: strings.ToLower(uiTab), Demo: true,
 				DashboardFile: uiFile, LoadFile: readDashboardFile}
 			if len(args) == 1 {
 				opts.Dashboard = dashboardID(args[0])
@@ -63,7 +86,7 @@ Examples:
 		if client == nil || cfg == nil {
 			return fmt.Errorf("not connected — run 'datadog setup' to get started")
 		}
-		opts := tui.Options{Site: cfg.Site, Profile: cfg.Name, Tab: strings.ToLower(uiTab),
+		opts := tui.Options{Scope: uiScope, Agent: uiAgent, TraceID: uiTrace, OnCall: uiOnCall, KeepHistory: uiSaveHistory, Site: cfg.Site, Profile: cfg.Name, Tab: strings.ToLower(uiTab),
 			UpdateNotes: selfupdate.KnownNewer(updateTool(), cacheDir()), DashboardFile: uiFile, LoadFile: readDashboardFile,
 			ReadOnly: cfg.ReadOnly}
 		if len(args) == 1 {
@@ -85,8 +108,16 @@ func dashboardID(s string) string {
 }
 
 func init() {
-	uiCmd.Flags().StringVar(&uiTab, "tab", "", "Tab to start on: now, dashboards, monitors, logs, metrics")
+	uiCmd.Flags().StringVar(&uiTab, "tab", "", "Tab to start on: now, dashboards, monitors, logs, metrics, incident, services, traces")
 	uiCmd.Flags().StringVarP(&uiFile, "file", "f", "", "Preview a dashboard JSON/YAML file, reloading it when it changes")
 	uiCmd.Flags().BoolVar(&uiDemo, "demo", false, "Explore a made-up Datadog org (no keys needed, nothing leaves your machine)")
+	f := uiCmd.Flags()
+	f.StringVar(&uiAgent, "agent", "claude", "Investigation hand-off (claude or codex)")
+	f.StringVar(&uiTrace, "trace", "", "Open a trace by ID")
+	f.StringVar(&uiScope.Service, "service", "", "Initial service scope")
+	f.StringVar(&uiScope.Env, "env", "", "Initial environment scope")
+	f.StringVar(&uiScope.Team, "team", "", "Initial team scope")
+	f.BoolVar(&uiOnCall, "on-call", false, "Adaptive priority refresh on Now and Incident tabs")
+	f.BoolVar(&uiSaveHistory, "save-history", false, "Remember recent queries on disk (off by default)")
 	rootCmd.AddCommand(uiCmd)
 }

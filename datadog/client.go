@@ -1,11 +1,9 @@
 package datadog
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -17,6 +15,7 @@ import (
 var UserAgent = "datadog-cli"
 
 type Client struct {
+	state      *requestState
 	apiURL     string
 	appURL     string
 	httpClient *http.Client
@@ -29,6 +28,9 @@ type Client struct {
 // retry/rate-limit waits can be cancelled cleanly (e.g. on Ctrl+C).
 func (c *Client) SetContext(ctx context.Context) { c.ctx = ctx }
 
+// WithContext scopes cancellation to this operation and shares the transport.
+func (c *Client) WithContext(ctx context.Context) *Client { n := *c; n.ctx = ctx; return &n }
+
 func (c *Client) ctxOrBg() context.Context {
 	if c.ctx != nil {
 		return c.ctx
@@ -37,7 +39,7 @@ func (c *Client) ctxOrBg() context.Context {
 }
 
 func NewClient(apiURL, appURL, apiKey, appKey string) *Client {
-	return &Client{
+	return &Client{state: newState(Policy{}),
 		apiURL:     strings.TrimRight(apiURL, "/"),
 		appURL:     strings.TrimRight(appURL, "/"),
 		httpClient: &http.Client{Timeout: 30 * time.Second},
@@ -55,111 +57,6 @@ func (c *Client) BrowseURL(path string) string {
 
 const maxRetries = 3
 
-func (c *Client) do(method, path string, body interface{}) ([]byte, error) {
-	var bodyData []byte
-	if body != nil {
-		data, err := json.Marshal(body)
-		if err != nil {
-			return nil, err
-		}
-		bodyData = data
-	}
-
-	ctx := c.ctxOrBg()
-	readOnly := ReadOnlyRequest(method, path)
-
-	var lastErr error
-	for attempt := 0; attempt <= maxRetries; attempt++ {
-		var bodyReader io.Reader
-		if bodyData != nil {
-			bodyReader = bytes.NewReader(bodyData)
-		}
-
-		req, err := http.NewRequestWithContext(ctx, method, c.apiURL+path, bodyReader)
-		if err != nil {
-			return nil, err
-		}
-
-		req.Header.Set("DD-API-KEY", c.apiKey)
-		req.Header.Set("DD-APPLICATION-KEY", c.appKey)
-		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Accept", "application/json")
-		req.Header.Set("User-Agent", UserAgent)
-
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			lastErr = err
-			if !readOnly || attempt == maxRetries {
-				break
-			}
-			if err := sleepContext(ctx, backoff(attempt)); err != nil {
-				return nil, err
-			}
-			continue
-		}
-
-		respBody, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
-		if err != nil {
-			if ctx.Err() != nil {
-				return nil, ctx.Err()
-			}
-			lastErr = err
-			if !readOnly || attempt == maxRetries {
-				break
-			}
-			if err := sleepContext(ctx, backoff(attempt)); err != nil {
-				return nil, err
-			}
-			continue
-		}
-
-		switch {
-		case resp.StatusCode == 429:
-			lastErr = fmt.Errorf("rate limited (429)%s: %s", rateLimitName(resp), apiErrorMessage(respBody))
-			if attempt == maxRetries {
-				break
-			}
-			if err := sleepContext(ctx, retryAfter(resp, attempt)); err != nil {
-				return nil, err
-			}
-			continue
-		case resp.StatusCode >= 500:
-			lastErr = fmt.Errorf("API error %d: %s", resp.StatusCode, apiErrorMessage(respBody))
-			if !readOnly || attempt == maxRetries {
-				break
-			}
-			if err := sleepContext(ctx, backoff(attempt)); err != nil {
-				return nil, err
-			}
-			continue
-		case resp.StatusCode == 403:
-			msg := "forbidden (403) — your keys can't read this; 'datadog doctor' shows what they can access"
-			if detail := apiErrorMessage(respBody); detail != "" && detail != "Forbidden" && len(detail) < 300 {
-				msg += ": " + detail
-			}
-			return nil, fmt.Errorf("%s", msg)
-		case resp.StatusCode == 401:
-			return nil, fmt.Errorf("unauthorized (401) — the keys aren't valid; run 'datadog setup'")
-		case resp.StatusCode >= 400:
-			return nil, fmt.Errorf("API error %d: %s", resp.StatusCode, apiErrorMessage(respBody))
-		}
-
-		if resp.StatusCode < 400 {
-			return respBody, nil
-		}
-		break
-	}
-
-	if !readOnly && lastErr != nil && !strings.Contains(lastErr.Error(), "429") {
-		return nil, lastErr
-	}
-	return nil, fmt.Errorf("giving up after %d retries: %w", maxRetries, lastErr)
-}
-
 func sleepContext(ctx context.Context, d time.Duration) error {
 	t := time.NewTimer(d)
 	defer t.Stop()
@@ -175,18 +72,19 @@ func backoff(attempt int) time.Duration {
 	return time.Duration(attempt+1) * 500 * time.Millisecond
 }
 
-// retryAfter waits out a 429: Datadog says when its window resets
-// (X-RateLimit-Reset, in seconds; some endpoints send Retry-After), capped
-// at 30s.
+// Do not retry early when the server asks for a long cooldown.
 func retryAfter(resp *http.Response, attempt int) time.Duration {
+	var longest time.Duration
 	for _, h := range []string{"X-RateLimit-Reset", "Retry-After"} {
-		if secs, err := strconv.Atoi(resp.Header.Get(h)); err == nil && secs >= 0 {
-			d := time.Duration(secs)*time.Second + 250*time.Millisecond
-			if d > 30*time.Second {
-				d = 30 * time.Second
-			}
-			return d
+		v := resp.Header.Get(h)
+		if secs, err := strconv.Atoi(v); err == nil && secs >= 0 {
+			longest = max(longest, time.Duration(min(secs, 86400))*time.Second+250*time.Millisecond)
+		} else if t, err := http.ParseTime(v); err == nil {
+			longest = max(longest, time.Until(t))
 		}
+	}
+	if longest > 0 {
+		return longest
 	}
 	return backoff(attempt)
 }
@@ -264,22 +162,30 @@ func (c *Client) ListMonitors(query string, limit int) ([]Monitor, error) {
 	if query != "" {
 		params.Set("name", query)
 	}
+	if limit < 0 {
+		return nil, fmt.Errorf("limit must not be negative")
+	}
+	// Datadog ignores page_size without page. Omitting both returns all.
 	if limit > 0 {
+		params.Set("page", "0")
 		params.Set("page_size", strconv.Itoa(limit))
 	}
-
 	path := "/api/v1/monitor"
 	if len(params) > 0 {
 		path += "?" + params.Encode()
 	}
-
 	data, err := c.do("GET", path, nil)
 	if err != nil {
 		return nil, err
 	}
-
 	var monitors []Monitor
-	return monitors, json.Unmarshal(data, &monitors)
+	if err = json.Unmarshal(data, &monitors); err != nil {
+		return nil, err
+	}
+	if limit > 0 && len(monitors) > limit {
+		monitors = monitors[:limit]
+	}
+	return monitors, nil
 }
 
 func (c *Client) GetMonitor(id int64) (*Monitor, error) {
@@ -462,16 +368,29 @@ func (c *Client) CancelDowntime(id string) error {
 // --- Incidents (v2) ---
 
 func (c *Client) ListIncidents() ([]IncidentData, error) {
-	data, err := c.do("GET", "/api/v2/incidents", nil)
-	if err != nil {
-		return nil, err
+	var out []IncidentData
+	seen := map[string]bool{}
+	for {
+		path := fmt.Sprintf("/api/v2/incidents?page[size]=100&page[offset]=%d", len(out))
+		data, err := c.do("GET", path, nil)
+		if err != nil {
+			return nil, err
+		}
+		var result IncidentsResponse
+		if err := json.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		for _, item := range result.Data {
+			if seen[item.ID] {
+				return nil, fmt.Errorf("incident pagination repeated %s", item.ID)
+			}
+			seen[item.ID] = true
+		}
+		out = append(out, result.Data...)
+		if len(result.Data) < 100 {
+			return out, nil
+		}
 	}
-
-	var result IncidentsResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, err
-	}
-	return result.Data, nil
 }
 
 func (c *Client) GetIncident(id string) (*IncidentData, error) {
@@ -496,17 +415,29 @@ func (c *Client) ListSLOs(query string) ([]SLO, error) {
 	}
 	params.Set("limit", "100")
 
-	path := "/api/v1/slo?" + params.Encode()
-	data, err := c.do("GET", path, nil)
-	if err != nil {
-		return nil, err
+	var out []SLO
+	seen := map[string]bool{}
+	for {
+		params.Set("offset", strconv.Itoa(len(out)))
+		data, err := c.do("GET", "/api/v1/slo?"+params.Encode(), nil)
+		if err != nil {
+			return nil, err
+		}
+		var result SLOListResponse
+		if err = json.Unmarshal(data, &result); err != nil {
+			return nil, err
+		}
+		for _, item := range result.Data {
+			if seen[item.ID] {
+				return nil, fmt.Errorf("SLO pagination repeated %s", item.ID)
+			}
+			seen[item.ID] = true
+		}
+		out = append(out, result.Data...)
+		if len(result.Data) < 100 {
+			return out, nil
+		}
 	}
-
-	var result SLOListResponse
-	if err := json.Unmarshal(data, &result); err != nil {
-		return nil, err
-	}
-	return result.Data, nil
 }
 
 func (c *Client) GetSLO(id string) (*SLO, error) {

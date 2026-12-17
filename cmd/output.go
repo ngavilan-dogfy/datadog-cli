@@ -1,11 +1,10 @@
 package cmd
 
 import (
-	"encoding/json"
+	"bufio"
 	"fmt"
 	"os"
 	"strings"
-	"text/tabwriter"
 
 	"golang.org/x/term"
 )
@@ -17,22 +16,24 @@ func isTTY() bool {
 
 // printTSV prints rows as tab-separated values (for piping to awk/cut/grep).
 func printTSV(headers []string, rows [][]string) {
-	w := tabwriter.NewWriter(os.Stdout, 0, 0, 2, ' ', 0)
+	w := bufio.NewWriter(os.Stdout)
+	clean := strings.NewReplacer("\t", " ", "\r", " ", "\n", " ")
 	fmt.Fprintln(w, strings.Join(headers, "\t"))
 	for _, row := range rows {
-		fmt.Fprintln(w, strings.Join(row, "\t"))
+		for i, col := range row {
+			if i != 0 {
+				w.WriteByte('\t')
+			}
+			w.WriteString(clean.Replace(col))
+		}
+		w.WriteByte('\n')
 	}
 	w.Flush()
 }
 
 // printJSON marshals v as indented JSON to stdout.
 func printJSON(v interface{}) error {
-	data, err := json.MarshalIndent(v, "", "  ")
-	if err != nil {
-		return err
-	}
-	fmt.Println(string(data))
-	return nil
+	return emitJSON(v, false)
 }
 
 // truncRunes shortens s to n characters, ending in "…" when cut.

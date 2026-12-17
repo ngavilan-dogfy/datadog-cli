@@ -189,6 +189,7 @@ func buildTrace(id string, from, to time.Time, maxSpans, logs int) (*traceReport
 	f, t := from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339)
 	var raw []datadog.SpanData
 	truncated, cursor := false, ""
+	seenCursor := map[string]bool{}
 	for {
 		page := min(1000, maxSpans-len(raw))
 		resp, err := client.SearchSpansPage("trace_id:"+id, f, t, page, "timestamp", cursor)
@@ -197,6 +198,10 @@ func buildTrace(id string, from, to time.Time, maxSpans, logs int) (*traceReport
 		}
 		raw = append(raw, resp.Data...)
 		cursor = resp.Meta.Page.After
+		if cursor != "" && seenCursor[cursor] {
+			return nil, fmt.Errorf("repeated span cursor")
+		}
+		seenCursor[cursor] = true
 		if cursor == "" || len(resp.Data) == 0 {
 			break
 		}

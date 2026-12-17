@@ -68,7 +68,7 @@ func (p *pickList) Update(msg tea.Msg) (modal, tea.Cmd) {
 	case "esc":
 		return nil, closeModal
 	case "down", "ctrl+n", "ctrl+j":
-		p.cur = min(len(p.shown)-1, p.cur+1)
+		p.cur = max(0, min(len(p.shown)-1, p.cur+1))
 	case "up", "ctrl+p", "ctrl+k":
 		p.cur = max(0, p.cur-1)
 	case "enter":
@@ -220,11 +220,13 @@ func newHelp(screenHints []hint) modal {
 		add(h.key, h.label)
 	}
 	lines = append(lines, "")
-	add("1-5 tab", "switch tabs: Now · Dashboards · Monitors · Logs · Metrics")
+	add("1-6 tab", "Now · Dashboards · Monitors · Logs · Metrics · Incident")
+	add("F / W", "scope by service, env, team / on-call mode")
+	add("* / H", "toggle favorite / open favorites and recent queries")
 	add("t", "time range for every tab")
 	add(": ctrl+k", "jump to a dashboard, monitor or tab by name")
 	add("B", "charts in braille or blocks (remembered)")
-	add("C", "investigate with Claude Code (monitors, logs)")
+	add("C", "investigate with configured agent (Claude or Codex)")
 	add("q esc", "back · quit")
 	return &helpModal{lines: lines}
 }
@@ -247,6 +249,7 @@ func newPalette(ctx *appCtx) modal {
 		{label: "Monitors", right: sMuted().Render("tab 3"), value: "tab:2"},
 		{label: "Logs", right: sMuted().Render("tab 4"), value: "tab:3"},
 		{label: "Metrics", right: sMuted().Render("tab 5"), value: "tab:4"},
+		{label: "Incident · Services · Traces", right: "tab 6", value: "tab:5"},
 	}
 	for _, r := range ranges {
 		items = append(items, pickItem{label: "Time: past " + viz.FormatSpan(r), right: sMuted().Render("range"), value: "range:" + r.String()})

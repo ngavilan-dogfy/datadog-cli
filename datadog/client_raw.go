@@ -2,6 +2,7 @@ package datadog
 
 import (
 	"bytes"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -48,14 +49,16 @@ func (c *Client) Raw(method, path string, query url.Values, body []byte) (*RawRe
 		u += sep + query.Encode()
 	}
 	read := ReadOnlyRequest(method, path)
-	var last *RawResponse
-	var lastErr error
+	if !read && c.state.ReadOnly {
+		return nil, fmt.Errorf("read-only client refused %s", method)
+	}
+	ctx := c.ctxOrBg()
 	for attempt := 0; attempt <= maxRetries; attempt++ {
 		var r io.Reader
 		if body != nil {
 			r = bytes.NewReader(body)
 		}
-		req, err := http.NewRequest(strings.ToUpper(method), u, r)
+		req, err := http.NewRequestWithContext(ctx, strings.ToUpper(method), u, r)
 		if err != nil {
 			return nil, err
 		}
@@ -66,33 +69,47 @@ func (c *Client) Raw(method, path string, query url.Values, body []byte) (*RawRe
 		if body != nil {
 			req.Header.Set("Content-Type", "application/json")
 		}
-		resp, err := c.httpClient.Do(req)
-		if err != nil {
-			lastErr = err
-			if !read {
-				return nil, err // it may have reached Datadog: don't send it twice
-			}
-			time.Sleep(backoff(attempt))
-			continue
-		}
-		data, err := io.ReadAll(resp.Body)
-		resp.Body.Close()
+
+		ep, err := c.state.acquire(ctx, path, attempt)
 		if err != nil {
 			return nil, err
 		}
-		last, lastErr = &RawResponse{Status: resp.StatusCode, Header: resp.Header, Body: data}, nil
-		switch {
-		case resp.StatusCode == 429:
-			time.Sleep(retryAfter(resp, attempt))
-			continue
-		case resp.StatusCode >= 500 && read:
-			time.Sleep(backoff(attempt))
+		resp, err := c.httpClient.Do(req)
+		var data []byte
+		if err == nil {
+			data, err = io.ReadAll(resp.Body)
+			resp.Body.Close()
+		}
+		c.state.release(ep, resp, attempt, len(data))
+		if err != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
+			if !read || attempt == maxRetries {
+				return nil, err
+			}
+			if err = sleepContext(ctx, backoff(attempt)); err != nil {
+				return nil, err
+			}
 			continue
 		}
-		return last, nil
+		result := &RawResponse{Status: resp.StatusCode, Header: resp.Header, Body: data}
+		if attempt == maxRetries {
+			return result, nil
+		}
+		switch {
+		case resp.StatusCode == 429:
+			if retryAfter(resp, attempt) > 30*time.Second {
+				return result, nil
+			}
+			continue
+		case resp.StatusCode >= 500 && read:
+			if err = sleepContext(ctx, backoff(attempt)); err != nil {
+				return nil, err
+			}
+			continue
+		}
+		return result, nil
 	}
-	if last != nil {
-		return last, nil
-	}
-	return nil, lastErr
+	return nil, fmt.Errorf("request attempts exhausted")
 }

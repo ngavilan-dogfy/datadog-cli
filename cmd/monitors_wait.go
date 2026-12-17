@@ -1,11 +1,13 @@
 package cmd
 
 import (
+	"context"
 	"fmt"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/ngavilan-dogfy/datadog-cli/datadog"
 	"github.com/ngavilan-dogfy/datadog-cli/ui"
 
 	"github.com/spf13/cobra"
@@ -47,25 +49,37 @@ Examples:
 
 		started := time.Now()
 		deadline := started.Add(monitorWaitTimeout)
-		ctx := cmd.Context()
+		parent := cmd.Context()
+		ctx, cancel := context.WithDeadline(parent, deadline)
+		defer cancel()
+		polling := client.WithContext(ctx)
 
 		if isTTY() && !monitorWaitJSON {
 			fmt.Println(ui.Dimmed.Render(fmt.Sprintf("  waiting %s for monitor #%d to reach: %s", monitorWaitTimeout, id, strings.Join(targets, ", "))))
 		}
 
-		var lastState string
+		var lastState, name string
 		for {
-			m, err := client.GetMonitor(id)
-			if err != nil {
+			var m *datadog.Monitor
+			var err error
+			if time.Now().Before(deadline) {
+				m, err = polling.GetMonitor(id)
+			}
+			if parent.Err() != nil {
+				return parent.Err()
+			}
+			if err != nil && time.Now().Before(deadline) {
 				return err
 			}
-			lastState = m.OverallState
-			if matchesWaitState(lastState, targets) {
-				elapsed := time.Since(started).Round(time.Second)
+			if m != nil && err == nil && time.Now().Before(deadline) {
+				lastState, name = m.OverallState, m.Name
+			}
+			if time.Now().Before(deadline) && matchesWaitState(lastState, targets) {
+				elapsed := time.Since(started).Round(time.Millisecond)
 				if monitorWaitJSON {
 					return printJSON(map[string]any{
 						"id":      id,
-						"name":    m.Name,
+						"name":    name,
 						"matched": true,
 						"state":   lastState,
 						"elapsed": elapsed.String(),
@@ -79,11 +93,11 @@ Examples:
 				return nil
 			}
 			if time.Now().After(deadline) {
-				elapsed := time.Since(started).Round(time.Second)
+				elapsed := time.Since(started).Round(time.Millisecond)
 				if monitorWaitJSON {
 					_ = printJSON(map[string]any{
 						"id":      id,
-						"name":    m.Name,
+						"name":    name,
 						"matched": false,
 						"state":   lastState,
 						"elapsed": elapsed.String(),
@@ -101,7 +115,10 @@ Examples:
 			case <-timer.C:
 			case <-ctx.Done():
 				timer.Stop()
-				return ctx.Err()
+				if parent.Err() != nil {
+					return parent.Err()
+				}
+				continue
 			}
 		}
 	},

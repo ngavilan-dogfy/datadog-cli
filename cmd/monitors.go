@@ -53,7 +53,7 @@ Examples:
 			return watchMonitors(monitorsState, monitorsType, monitorsLimit, 10*time.Second)
 		}
 
-		monitors, err := client.ListMonitors("", monitorsLimit)
+		monitors, err := client.ListMonitors("", monitorFetchLimit(monitorsLimit, monitorsState, monitorsType))
 		if err != nil {
 			return err
 		}
@@ -66,6 +66,9 @@ Examples:
 			monitors = filterMonitorsByType(monitors, monitorsType)
 		}
 
+		if monitorsLimit > 0 && len(monitors) > monitorsLimit {
+			monitors = monitors[:monitorsLimit]
+		}
 		if monitorsJSON {
 			return printJSON(monitorsToJSON(monitors))
 		}
@@ -193,7 +196,7 @@ Examples:
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := args[0]
-		monitors, err := client.ListMonitors(query, monitorsLimit)
+		monitors, err := client.ListMonitors(query, monitorFetchLimit(monitorsLimit, monitorsState, ""))
 		if err != nil {
 			return err
 		}
@@ -202,6 +205,9 @@ Examples:
 			monitors = filterMonitorsByState(monitors, monitorsState)
 		}
 
+		if monitorsLimit > 0 && len(monitors) > monitorsLimit {
+			monitors = monitors[:monitorsLimit]
+		}
 		if monitorsJSON {
 			return printJSON(monitorsToJSON(monitors))
 		}
@@ -474,4 +480,11 @@ func init() {
 	monitorsCmd.AddCommand(monitorsUnmuteCmd)
 	monitorsCmd.AddCommand(monitorsSearchCmd)
 	rootCmd.AddCommand(monitorsCmd)
+}
+
+func monitorFetchLimit(limit int, state, kind string) int {
+	if state != "" || kind != "" {
+		return 0
+	}
+	return limit
 }

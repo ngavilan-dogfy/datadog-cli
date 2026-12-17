@@ -16,6 +16,7 @@ var (
 	evSearchLimit int
 	evSearchJSON  bool
 	evSearchPlain bool
+	evSearchMD    bool
 )
 
 var eventsSearchCmd = &cobra.Command{
@@ -59,6 +60,10 @@ Examples:
 			}
 			return printJSON(events)
 		}
+		if evSearchMD {
+			fmt.Print((eventList{Query: q, From: from, To: to, Events: events}).markdown())
+			return nil
+		}
 		if !isTTY() || evSearchPlain {
 			fmt.Println("TIMESTAMP\tSOURCE\tTITLE\tMONITOR\tTRANSITION")
 			for _, e := range events {
@@ -92,6 +97,7 @@ Examples:
 
 func init() {
 	evSearchWin.register(eventsSearchCmd, 24*time.Hour)
+	eventsSearchCmd.Flags().BoolVar(&evSearchMD, "md", false, "Markdown event timeline")
 	eventsSearchCmd.Flags().IntVarP(&evSearchLimit, "limit", "n", 100, "Most events to return")
 	eventsSearchCmd.Flags().BoolVar(&evSearchJSON, "json", false, "Output as JSON")
 	eventsSearchCmd.Flags().BoolVar(&evSearchPlain, "plain", false, "Force TSV output")

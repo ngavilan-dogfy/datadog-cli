@@ -46,7 +46,7 @@ Examples:
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		now := time.Now()
-		from, err := parseWhen(errorsSince, now)
+		from, _, err := (windowFlags{since: errorsSince}).resolveAt(now)
 		if err != nil {
 			return fmt.Errorf("invalid --since %q: %w", errorsSince, err)
 		}

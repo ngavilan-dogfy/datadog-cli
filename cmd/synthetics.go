@@ -107,7 +107,14 @@ Examples:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		ids := args
 		if len(ids) == 1 && ids[0] == "-" {
-			ids = readStdinLines()
+			var err error
+			ids, err = readStdinLines()
+			if err != nil {
+				return err
+			}
+			if len(ids) == 0 {
+				return fmt.Errorf("no IDs on stdin")
+			}
 		}
 
 		result, err := client.TriggerSynthetics(ids)

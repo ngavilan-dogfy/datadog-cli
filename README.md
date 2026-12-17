@@ -60,7 +60,7 @@ In CI and containers there is nothing to set up: `DD_API_KEY`, `DD_APP_KEY` and 
 
 ## The terminal UI
 
-`datadog ui` has five tabs. Everything loads in parallel; *Now*, dashboards and monitors refresh every minute, and logs tail live.
+`datadog ui` has six tabs. The visible tab loads first and hidden tabs pause periodic reads. Now and Monitors share a short-lived snapshot. Try `datadog ui --demo --tab incident` without credentials.
 
 | | |
 |---|---|
@@ -71,7 +71,21 @@ In CI and containers there is nothing to set up: `DD_API_KEY`, `DD_APP_KEY` and 
 | **Logs** — volume by status over time, the matching lines, and a detail view with every attribute and the stack trace. `L` tails live, `s` narrows to the log's service. | <img src="assets/logs.png" width="420" alt="Logs with the volume histogram"> |
 | **Metrics** — type a metric (`tab` completes), then change the space aggregation with `a` and the grouping with `b`. | <img src="assets/metrics.png" width="420" alt="The metrics explorer"> |
 
-`:` or `Ctrl+K` jumps anywhere; `o` opens what you're looking at in Datadog; on a monitor or a log, `C` hands it to Claude Code with the commands to dig further. `datadog ui <dashboard-id or link>` opens a dashboard directly, and `datadog ui --file draft.json` previews a dashboard that doesn't exist yet, reloading it every time the file is saved.
+### Incident workspace
+
+```sh
+datadog ui --tab incident --service checkout --env prod --agent codex
+datadog ui --on-call --team platform
+datadog ui --trace 8202096045573558039
+```
+
+Open **6 Incident** for a service roster, owners, monitor state, HTTP traffic, error rate and mean bucket p95. The service list uses catalog entries and tagged monitors. Enter a service with `F` if it is missing. Move between services with ↑/↓ and between changes, logs, traces and split mode with ←/→. Press `b` to compare against yesterday, last week, the preceding window or a matching deploy. The pre-deploy comparison uses equal windows around the event. Use `J`/`K` to scroll, `T` for a trace ID, and `s` for metrics beside logs. Indexed trace samples can be incomplete.
+
+`F` accepts space-separated tags such as `service:api env:prod team:web`. The scope filters matching monitors, SLOs, logs and metric queries, and fills matching dashboard template variables. Organization-wide incidents and change feeds on Now remain global. Dashboard widgets without a matching variable retain their own scope. `W` toggles on-call mode. Now can refresh every 15 seconds and Incident every 20 seconds. A failed live log read pauses the stream and shows the error.
+
+`*` toggles a favorite on a log or metric query and `H` recalls it. Favorites are saved to the user config directory by site and profile. Query history stays in memory unless you opt in to `--save-history`. Keep secrets out of queries. In demo mode favorites are ephemeral and agent hand-offs are disabled.
+
+`:` or `Ctrl+K` jumps anywhere; `o` opens what you're looking at in Datadog; on a monitor or a log, `C` hands it to Claude Code or Codex (`--agent codex`) with the commands to dig further. `datadog ui <dashboard-id or link>` opens a dashboard directly, and `datadog ui --file draft.json` previews a dashboard that doesn't exist yet, reloading it every time the file is saved.
 
 Charts are drawn with braille dots, which are finer, or with blocks, which work in any font. `B` switches between them and the choice is remembered.
 
@@ -80,7 +94,10 @@ Charts are drawn with braille dots, which are finer, or with blocks, which work 
 
 | Key | Where | Action |
 |---|---|---|
-| `1`–`5`, `Tab` | everywhere | Now · Dashboards · Monitors · Logs · Metrics |
+| `1`–`6`, `Tab` | everywhere | Now · Dashboards · Monitors · Logs · Metrics · Incident |
+| `F` / `W` | anywhere outside text entry | Scope / on-call |
+| `*` / `H` | logs, metrics | Favorite / history |
+| `b` / `s` / `T` | Incident | Compare / split / trace ID |
 | `:` / `Ctrl+K` | everywhere | Jump to a dashboard, monitor or tab |
 | `t` | everywhere | Time range |
 | `B` | everywhere | Braille or block charts |
@@ -95,7 +112,7 @@ Charts are drawn with braille dots, which are finer, or with blocks, which work 
 | `/` | lists, logs, metrics | Filter, or edit the query |
 | `L` / `s` / `n` | logs | Live tail / only this service / load more |
 | `a` / `b` | metrics | Space aggregation / group by |
-| `C` | monitor, log | Investigate with Claude Code |
+| `C` | monitor, log | Launch the selected agent, or copy its command |
 | `o` | anywhere | Open in Datadog |
 
 </details>
@@ -205,14 +222,51 @@ datadog skill install --target claude    # or: codex, cursor, antigravity, agent
 
 Installs the `/datadog` skill (`SKILL.md` + `references/` for progressive disclosure: incident playbooks, observability reviews/design, and query syntax) with read-only auto-approval in Claude Code. The skill ships inside the binary and is refreshed automatically by `datadog update`. [AGENTS.md](AGENTS.md) is the same guidance for any other agent.
 
+## Release checks and operations
+
+```sh
+datadog diagnose checkout --since 1h --json
+datadog investigate checkout --jira PROJ-123 --md
+datadog dependencies checkout --depth 3 --samples 2 --json
+datadog deploy verify checkout --env prod --github-pr 456 --json
+datadog deploy compare checkout --versions v2.4,v2.5 --env prod --since 2h --json
+datadog incident timeline --since 2h --service checkout
+datadog incident postmortem --id abc-123 --md
+datadog monitors optimize --since 30d --service checkout --diff --dry-run
+datadog finops optimize --since 30d --json
+```
+
+- **Diagnosis.** `diagnose` uses the investigation engine and adds structured dependencies, versions, traces and process/host changes in JSON. `--jira` reads a ticket with the local Jira CLI. `--github-pr` reads a PR via `gh` and looks for its commit in sampled deployments. Neither integration posts anything. A PR number uses the current repository. A full GitHub PR URL works from any directory.
+- **Deployment verdicts.** Exit 0 means healthy, 1 means missing required signals or another error, and 2 means degraded. An observed regression takes precedence over unavailable evidence. The two-version comparison uses the same time range for both tagging cohorts. Choose the entry span with `--operation` (default `http.request`). Percentiles are averages of reported time buckets. The rate uses summed counts. Only observed values are reported. New errors are differences in samples of up to 100 logs per version. Container CPU and memory require associated tags. A p95 increase of at least 50% to 200 ms or higher, or an error-rate increase of one percentage point, flags a regression.
+- **Dependencies and incidents.** Dependency counts and p95 refer to the indexed sample. Timelines include audit and event context. A postmortem is a local draft with unknowns and follow-ups, never an automatic root-cause claim or a published incident.
+- **Monitor optimization.** The read-only replay compares matching metric series with a candidate threshold (`--adjust-pct`, default 10%). It reports duplicate queries and sampled threshold breaches. Notification counts can differ because of recovery rules, grouping, gaps and server-side rollups.
+- **FinOps.** Volume estimates group indexed logs by service and catalog team. The previous window has the same length. At most 100 service buckets are requested. Supply your own variable contract rate with `--usd-per-million` for modeled USD. The default models removing 10% of low-severity logs, adjustable with `--reduce-pct`. This is a review scenario. No sampling policies or monitors are changed. Cost forecasts need billing permissions.
+
 ## Scripting
+
+```sh
+datadog doctor --perf --json
+datadog monitors -n 10 --fields id,name,state --compact
+datadog triage --since 15m --summary-only --redact
+datadog logs "status:error" --all --deduplicate --jsonl --redact --gzip > errors.jsonl.gz
+datadog investigate api --timeout 30s --max-requests 40 --summary-only
+datadog monitors edit 123 --priority 2 --dry-run
+datadog dashboards lint --file dashboard.json
+```
+
+Supported reads offer `--compact`, `--fields`, `--max-bytes`, `--redact` and `--gzip`, which imply JSON. Selection is at the top level, or per row in an array. Missing fields are null. The byte limit applies before gzip and counts line endings. JSONL can contain complete records preceding a failure, so check the exit code. Redaction masks common credentials, emails and IPv4 addresses. Review output before sharing. `schema --compact` lists paths, flag names and mutation capabilities. `--summary-only` on triage aggregates matching error logs instead of returning a sample.
+
+Use `--explain` for a local plan. Every registered Datadog write accepts `--dry-run`. Commands with native previews build payloads or diffs and may make reads. Other previews show targets and arguments without executing the command or validating permissions. The HTTP client also blocks writes in read-only and preview mode.
+
+`--timeout` limits the command context and `--max-requests` caps authenticated Datadog HTTP attempts per client, retries included. Metadata for dashboards, services and metric lookups is cached for five minutes under the OS user cache. Profile, site, credentials and query are part of the hashed cache identity. `--refresh` renews entries, `--no-cache` bypasses them and `--cache-ttl` changes the lifetime. Logs, spans and live status never use the disk cache. `doctor --perf` reports durations and authenticated API counters, with a separate site probe.
+
 
 Every command follows the same contract, so scripts and agents can rely on it:
 
 - **stdout carries data only.** In a terminal, colored tables and charts; when piped, tab-separated values with a header row; with `--json` (most commands), JSON and nothing else.
-- **Failures** go to stderr and exit with status 1. With `--json`, stderr also gets one parseable line: `{"error":"..."}`.
+- **Failures** go to stderr and exit with status 1. With `--json`, errors use a single JSON record with `error`, `code` and an optional `http_status` on stderr.
 - **Time** is accepted as RFC3339 (`2026-05-19T09:30:00Z`), epoch seconds/milliseconds, or as people say it (`yesterday 18:00`, `monday 9am`, `2h ago`, `ayer a las 18:00`, `hace 2h`), in local time; durations as `30m`, `2h`, `1d`. `NO_COLOR` is honored.
-- **Retries** are built in: 429 and 5xx responses are retried with backoff, and a 429 waits for Datadog's rate-limit window to reset. Don't add your own on top.
+- **Retries** share a per-endpoint cooldown. The client retries 5xx only for reads and returns an error for cooldowns over 30 seconds. Writes are never replayed after an ambiguous failure.
 - **Discovery**: `datadog schema` prints every command and flag as JSON, and marks the ones that change Datadog with `mutates: true`.
 
 JSON field names are treated as a public interface: renaming or removing one is a breaking change and ships as a new major version.

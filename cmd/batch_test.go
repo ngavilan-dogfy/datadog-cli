@@ -18,7 +18,10 @@ func TestParseBatchMonitorLinesSkipsHeadersAndComments(t *testing.T) {
 		"12345\tAlert\tHigh CPU",
 		"67890",
 	}, "\n")
-	got := parseBatchMonitorLines(strings.NewReader(in))
+	got, err := parseBatchMonitorLines(strings.NewReader(in))
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(got) != 2 || got[0] != "12345" || got[1] != "67890" {
 		t.Fatalf("parseBatchMonitorLines() = %v, want [12345 67890]", got)
 	}

@@ -20,25 +20,27 @@ import (
 
 // investigation is the report.
 type investigation struct {
-	Question    string          `json:"question,omitempty"`
-	Scope       []string        `json:"scope"`
-	From        time.Time       `json:"from"`
-	To          time.Time       `json:"to"`
-	BaseFrom    time.Time       `json:"baseline_from"`
-	BaseTo      time.Time       `json:"baseline_to"`
-	Compare     string          `json:"compare"`
-	Status      string          `json:"status"` // degraded, recovered, normal, unknown
-	Summary     string          `json:"summary"`
-	Onset       *time.Time      `json:"onset,omitempty"`
-	Timeline    []invEvent      `json:"timeline"`
-	Leads       []invLead       `json:"leads"`
-	Findings    []invFinding    `json:"findings"`
-	Normal      []invNote       `json:"checked_normal"`
-	Gaps        []string        `json:"could_not_check,omitempty"`
-	Suggestions []invSuggestion `json:"suggestions,omitempty"`
-	Next        []string        `json:"next_steps"`
-	References  []ref           `json:"references"`
-	Notes       []string        `json:"notes,omitempty"`
+	Jira        *issueRef          `json:"jira,omitempty"`
+	Diagnostics []serviceDiagnosis `json:"diagnostics,omitempty"`
+	Question    string             `json:"question,omitempty"`
+	Scope       []string           `json:"scope"`
+	From        time.Time          `json:"from"`
+	To          time.Time          `json:"to"`
+	BaseFrom    time.Time          `json:"baseline_from"`
+	BaseTo      time.Time          `json:"baseline_to"`
+	Compare     string             `json:"compare"`
+	Status      string             `json:"status"` // degraded, recovered, normal, unknown
+	Summary     string             `json:"summary"`
+	Onset       *time.Time         `json:"onset,omitempty"`
+	Timeline    []invEvent         `json:"timeline"`
+	Leads       []invLead          `json:"leads"`
+	Findings    []invFinding       `json:"findings"`
+	Normal      []invNote          `json:"checked_normal"`
+	Gaps        []string           `json:"could_not_check,omitempty"`
+	Suggestions []invSuggestion    `json:"suggestions,omitempty"`
+	Next        []string           `json:"next_steps"`
+	References  []ref              `json:"references"`
+	Notes       []string           `json:"notes,omitempty"`
 
 	refs  refList
 	clock func(int64) string

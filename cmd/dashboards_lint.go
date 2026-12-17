@@ -25,6 +25,7 @@ var queryRefRe = regexp.MustCompile(`[a-zA-Z_][a-zA-Z0-9_]*`)
 
 var (
 	lintJSON        bool
+	lintFile        string
 	lintShowOnly    string // "error" / "warning" / "info"
 	lintExitNonZero bool
 )
@@ -60,11 +61,20 @@ Examples:
   datadog dashboards lint abc-123 --json | jq '.[] | select(.severity=="error")'`,
 	Args: cobra.MaximumNArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
-		id, err := pickDashboardID(args)
-		if err != nil {
-			return err
+		var dash map[string]any
+		var err error
+		if lintFile != "" {
+			if len(args) != 0 {
+				return fmt.Errorf("choose --file or a dashboard ID")
+			}
+			dash, err = readDashboardFile(lintFile)
+		} else {
+			id, e := pickDashboardID(args)
+			if e != nil {
+				return e
+			}
+			dash, err = client.GetDashboard(id)
 		}
-		dash, err := client.GetDashboard(id)
 		if err != nil {
 			return err
 		}
@@ -570,6 +580,7 @@ func printLintTTY(dash map[string]interface{}, findings []lintFinding) {
 }
 
 func init() {
+	dashboardsLintCmd.Flags().StringVar(&lintFile, "file", "", "Lint local JSON/YAML without calling Datadog")
 	dashboardsLintCmd.Flags().BoolVar(&lintJSON, "json", false, "Output findings as JSON")
 	dashboardsLintCmd.Flags().StringVar(&lintShowOnly, "only", "", "Show only findings of severity: error | warning | info")
 	dashboardsLintCmd.Flags().BoolVar(&lintExitNonZero, "exit-nonzero", false, "Exit 1 if any warning or error finding (for CI)")

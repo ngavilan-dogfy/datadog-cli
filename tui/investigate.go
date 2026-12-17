@@ -23,6 +23,7 @@ type investigation struct {
 }
 
 type investigatedMsg struct {
+	agent  string
 	copied string
 	dir    string
 	err    error
@@ -50,27 +51,31 @@ func (inv investigation) prompt() string {
 func cmdInvestigate(ctx *appCtx, inv investigation) tea.Cmd {
 	return func() tea.Msg {
 		if ctx.demo {
-			return toastMsg{text: "With your own Datadog, C hands this to Claude Code", kind: toastInfo}
+			return toastMsg{text: "Demo only · agent hand-off disabled", kind: toastInfo}
 		}
-		if _, err := lookPath("claude"); err != nil {
-			return toastMsg{text: "Claude Code isn't installed — https://claude.com/claude-code", kind: toastErr}
+		agent := "claude"
+		if ctx.agent == "codex" {
+			agent = "codex"
+		}
+		if _, err := lookPath(agent); err != nil {
+			return toastMsg{text: agent + " is not installed", kind: toastErr}
 		}
 		dir := repoFor(ctx.repos, inv.service)
 		file, err := writePrompt(inv.tab, inv.prompt())
 		if err != nil {
 			return investigatedMsg{err: err}
 		}
-		command := "cd " + shellQuote(dir) + " && claude \"$(cat " + shellQuote(file) + ")\""
+		command := "cd " + shellQuote(dir) + " && " + agent + " \"$(cat " + shellQuote(file) + ")\""
 		if !inITerm() {
 			if err := writeClipboard(command); err != nil {
 				return investigatedMsg{err: err}
 			}
 			return investigatedMsg{copied: command, dir: dir}
 		}
-		if _, err := openInITerm(command, inv.tab); err != nil {
+		if _, err := openInITerm(command, strings.ReplaceAll(inv.tab, "Claude", agent)); err != nil {
 			return investigatedMsg{err: err}
 		}
-		return investigatedMsg{dir: dir}
+		return investigatedMsg{dir: dir, agent: agent}
 	}
 }
 
@@ -78,11 +83,11 @@ func cmdInvestigate(ctx *appCtx, inv investigation) tea.Cmd {
 func investigatedToast(m investigatedMsg) tea.Cmd {
 	switch {
 	case m.err != nil:
-		return toast("Couldn't start Claude: "+m.err.Error(), toastErr)
+		return toast("Couldn't start agent: "+m.err.Error(), toastErr)
 	case m.copied != "":
 		return toast("Command copied — paste it in a new terminal tab", toastInfo)
 	}
-	return toast("Claude is investigating in a new tab ("+tildify(m.dir)+")", toastOK)
+	return toast(m.agent+" is investigating in a new tab ("+tildify(m.dir)+")", toastOK)
 }
 
 // repoFor is the checkout named like the service inside the repos folder,

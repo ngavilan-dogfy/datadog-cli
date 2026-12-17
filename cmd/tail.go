@@ -18,6 +18,10 @@ import (
 func tailLogs(query string, interval time.Duration, jsonOutput bool) error {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
+	if interval <= 0 {
+		return fmt.Errorf("interval must be positive")
+	}
 
 	if isTTY() && !jsonOutput {
 		fmt.Println(ui.Title.Render(fmt.Sprintf(" Tailing logs · %s", query)))
@@ -31,24 +35,18 @@ func tailLogs(query string, interval time.Duration, jsonOutput bool) error {
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
 
-	// Initial fetch
-	if err := tailFetch(query, cursor, seen, jsonOutput); err != nil {
-		fmt.Fprintf(os.Stderr, "  %s %s\n", ui.ErrorStyle.Render("error:"), err)
-	}
-
 	for {
+		started := time.Now()
+		if err := tailFetch(query, cursor, seen, jsonOutput); err != nil {
+			return err
+		}
+		cursor = started.Add(-5 * time.Second)
 		select {
+		case <-client.Context().Done():
+			return client.Context().Err()
 		case <-sigCh:
-			if isTTY() && !jsonOutput {
-				fmt.Println()
-				fmt.Println(ui.Dimmed.Render("  Stopped."))
-			}
 			return nil
 		case <-ticker.C:
-			cursor = time.Now().Add(-interval - 5*time.Second)
-			if err := tailFetch(query, cursor, seen, jsonOutput); err != nil {
-				fmt.Fprintf(os.Stderr, "  %s %s\n", ui.ErrorStyle.Render("error:"), err)
-			}
 		}
 	}
 }
@@ -57,28 +55,43 @@ func tailFetch(query string, since time.Time, seen map[string]bool, jsonOutput b
 	from := since.Format(time.RFC3339)
 	to := time.Now().Format(time.RFC3339)
 
-	result, err := client.SearchLogs(query, from, to, 50)
-	if err != nil {
-		return err
+	var records []datadog.LogData
+	cursor := ""
+	for {
+		result, err := client.SearchLogsCursor(query, from, to, 500, cursor)
+		if err != nil {
+			return err
+		}
+		records = append(records, result.Data...)
+		next := result.Meta.Page.After
+		if next == "" {
+			break
+		}
+		if next == cursor || len(result.Data) == 0 || len(records) >= 5000 {
+			return fmt.Errorf("live logs incomplete, narrow the query or window")
+		}
+		cursor = next
 	}
 
 	// Process in reverse order (oldest first)
-	for i := len(result.Data) - 1; i >= 0; i-- {
-		log := result.Data[i]
+	for i := len(records) - 1; i >= 0; i-- {
+		log := records[i]
 		if seen[log.ID] {
 			continue
 		}
 		seen[log.ID] = true
 
 		if jsonOutput {
-			printJSON(logJSONOut{
+			if err := emitJSON(logJSONOut{
 				ID:        log.ID,
 				Timestamp: log.Attributes.Timestamp,
 				Status:    log.Attributes.Status,
 				Host:      log.Attributes.Host,
 				Service:   log.Attributes.Service,
 				Message:   log.Attributes.Message,
-			})
+			}, true); err != nil {
+				return err
+			}
 		} else {
 			renderTailLine(log)
 		}

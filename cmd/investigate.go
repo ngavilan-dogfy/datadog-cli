@@ -32,7 +32,7 @@ var (
 )
 
 var investigateCmd = &cobra.Command{
-	Use:   "investigate [service | words…]",
+	Use: "investigate [service | words…]", Aliases: []string{"diagnose"},
 	Short: "Investigate a service: what changed, when it started, and the likely why — with references",
 	Long: `Answer "what happened, and why?" for a service (or an endpoint of one) over a
 window, in one call. It compares the window with the same window earlier
@@ -102,6 +102,17 @@ Examples:
 			return printJSON(facts)
 		}
 		rep := analyzeInvestigation(facts)
+		if cmd.CalledAs() == "diagnose" {
+			rep.Diagnostics = diagnostics(facts)
+		}
+		if jiraTicket != "" {
+			j, e := readJira(cmd.Context(), jiraTicket)
+			if e != nil {
+				return e
+			}
+			rep.Jira = j
+			rep.Notes = append(rep.Notes, fmt.Sprintf("Jira %s · %s · %s · %s", j.Key, j.Status, j.Summary, j.URL))
+		}
 		switch {
 		case invJSON:
 			return printJSON(rep)
@@ -124,6 +135,7 @@ func init() {
 	investigateCmd.Flags().BoolVar(&invMD, "md", false, "Output as markdown")
 	investigateCmd.Flags().BoolVar(&invDumpFacts, "facts", false, "Output the raw facts gathered, before analysis (JSON)")
 	_ = investigateCmd.Flags().MarkHidden("facts")
+	investigateCmd.Flags().StringVar(&jiraTicket, "jira", "", "Read a related ticket using the Jira CLI, without posting")
 	rootCmd.AddCommand(investigateCmd)
 }
 

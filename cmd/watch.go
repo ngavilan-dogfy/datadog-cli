@@ -19,6 +19,7 @@ import (
 func watchMonitors(state string, monitorType string, limit int, interval time.Duration) error {
 	sigCh := make(chan os.Signal, 1)
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
+	defer signal.Stop(sigCh)
 
 	ticker := time.NewTicker(interval)
 	defer ticker.Stop()
@@ -28,6 +29,8 @@ func watchMonitors(state string, monitorType string, limit int, interval time.Du
 
 	for {
 		select {
+		case <-client.Context().Done():
+			return client.Context().Err()
 		case <-sigCh:
 			fmt.Println()
 			fmt.Println(ui.Dimmed.Render("  Stopped watching."))
@@ -42,7 +45,7 @@ func renderWatchFrame(state string, monitorType string, limit int) {
 	// Clear screen
 	fmt.Print("\033[2J\033[H")
 
-	monitors, err := client.ListMonitors("", limit)
+	monitors, err := client.ListMonitors("", monitorFetchLimit(limit, state, monitorType))
 	if err != nil {
 		fmt.Println(ui.ErrorStyle.Render(fmt.Sprintf("  Error: %s", err)))
 		return
@@ -55,6 +58,9 @@ func renderWatchFrame(state string, monitorType string, limit int) {
 		monitors = filterMonitorsByType(monitors, monitorType)
 	}
 
+	if limit > 0 && len(monitors) > limit {
+		monitors = monitors[:limit]
+	}
 	// Count by state
 	counts := map[string]int{}
 	for _, m := range monitors {

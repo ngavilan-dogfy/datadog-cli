@@ -1,7 +1,6 @@
 package cmd
 
 import (
-	"encoding/json"
 	"fmt"
 	"os"
 	"strings"
@@ -55,59 +54,65 @@ Examples:
 	RunE: func(cmd *cobra.Command, args []string) error {
 		query := args[0]
 
-		from := logsFrom
-		to := logsTo
-		if from == "" {
-			lookback := time.Duration(logsMinutes) * time.Minute
-			if logsSince != "" {
-				d, err := parseDuration(logsSince)
-				if err != nil {
-					return fmt.Errorf("--since: %w", err)
-				}
-				lookback = d
-				logsMinutes = int(d.Minutes())
-			}
-			from = time.Now().Add(-lookback).Format(time.RFC3339)
+		window := windowFlags{from: logsFrom, to: logsTo, since: logsSince, def: time.Duration(logsMinutes) * time.Minute}
+		a, b, err := window.resolve()
+		if err != nil {
+			return err
 		}
-		if to == "" {
-			to = time.Now().Format(time.RFC3339)
+		logsMinutes = int(b.Sub(a).Minutes())
+		from, to := a.Format(time.RFC3339Nano), b.Format(time.RFC3339Nano)
+		if logsLimit < 1 {
+			return fmt.Errorf("--limit must be positive")
 		}
-
-		var logs []datadog.LogData
+		limit := logsLimit
 		if logsAll {
-			cursor := ""
-			for {
-				res, err := client.SearchLogsCursor(query, from, to, 200, cursor)
-				if err != nil {
-					return err
-				}
-				logs = append(logs, res.Data...)
-				cursor = res.Meta.Page.After
-				if cursor == "" || len(logs) >= logsAllCap {
-					break
-				}
-			}
-			if len(logs) >= logsAllCap {
-				fmt.Fprintf(os.Stderr, "note: output capped at %d logs — narrow the query or window for the rest\n", logsAllCap)
-			}
-		} else {
-			result, err := client.SearchLogs(query, from, to, logsLimit)
+			limit = logsAllCap
+		}
+		var logs []datadog.LogData
+		seen := map[string]bool{}
+		cursors := map[string]bool{}
+		total, cursor := 0, ""
+		for total < limit {
+			size := min(200, limit-total)
+			res, err := client.SearchLogsCursor(query, from, to, size, cursor)
 			if err != nil {
 				return err
 			}
-			logs = result.Data
-		}
-
-		if logsJSONL {
-			enc := json.NewEncoder(os.Stdout)
-			for _, l := range logsToJSON(logs) {
-				if err := enc.Encode(l); err != nil {
-					return err
+			for _, item := range res.Data {
+				if total >= limit {
+					break
+				}
+				total++
+				if dedup {
+					key := item.Attributes.Service + "\x00" + item.Attributes.Status + "\x00" + item.Attributes.Message
+					if seen[key] {
+						continue
+					}
+					seen[key] = true
+				}
+				if logsJSONL {
+					if e := emitJSON(logsToJSON([]datadog.LogData{item})[0], true); e != nil {
+						return e
+					}
+				} else {
+					logs = append(logs, item)
 				}
 			}
+			cursor = res.Meta.Page.After
+			if cursor == "" || len(res.Data) == 0 {
+				break
+			}
+			if cursors[cursor] {
+				return fmt.Errorf("log pagination repeated a cursor")
+			}
+			cursors[cursor] = true
+		}
+		if logsAll && cursor != "" {
+			fmt.Fprintf(os.Stderr, "note: output capped at %d logs\n", limit)
+		}
+		if logsJSONL {
 			return nil
 		}
-
 		if logsJSON {
 			return printJSON(logsToJSON(logs))
 		}

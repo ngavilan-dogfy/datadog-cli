@@ -33,7 +33,7 @@ recent window (default 15m) against a baseline (default 24h earlier):
 
 Exit codes:
   0  healthy
-  1  API/auth/argument error
+  1  incomplete evidence, API/auth/argument error
   2  degraded (at least one check failed — ideal for CI/CD gates)
 
 Examples:
@@ -43,8 +43,11 @@ Examples:
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		service := strings.TrimSpace(args[0])
+		if !validScope.MatchString(service) || verifyEnv != "" && !validScope.MatchString(verifyEnv) {
+			return fmt.Errorf("invalid service or environment tag")
+		}
 		now := time.Now()
-		from, err := parseWhen(verifySince, now)
+		from, _, err := (windowFlags{since: verifySince}).resolveAt(now)
 		if err != nil {
 			return fmt.Errorf("invalid --since %q: %w", verifySince, err)
 		}
@@ -52,22 +55,39 @@ Examples:
 		if err != nil {
 			return fmt.Errorf("invalid --compare %q: %w", verifyCompare, err)
 		}
+		if compDur <= 0 {
+			return fmt.Errorf("--compare must be positive")
+		}
 		winDur := now.Sub(from)
 		baseTo := now.Add(-compDur)
 		baseFrom := baseTo.Add(-winDur)
 
 		facts := gatherDeployVerify(service, verifyEnv, from, now, baseFrom, baseTo)
 		report := evaluateDeployVerify(facts)
+		if githubPR != "" {
+			pr, e := readPR(cmd.Context(), githubPR)
+			if e != nil {
+				return e
+			}
+			report.PullRequest = pr
+			pr.correlate(service, verifyEnv, from, now)
+			report.Checks = append(report.Checks, deployCheck{Name: "github_pr", Status: "info", Detail: pr.URL + " · " + pr.State + " · " + pr.Title + " · " + pr.Evidence})
+		}
 
 		switch {
 		case verifyJSON:
-			_ = printJSON(report)
+			if err := printJSON(report); err != nil {
+				return err
+			}
 		case verifyMD:
 			fmt.Print(renderDeployVerifyMD(report))
 		default:
 			renderDeployVerifyTTY(report)
 		}
 
+		if report.Verdict == "unknown" {
+			return fmt.Errorf("deployment unverified: incomplete evidence")
+		}
 		if !report.Healthy {
 			return errExitCode2
 		}
@@ -76,18 +96,21 @@ Examples:
 }
 
 type deployVerifyFacts struct {
-	Service          string
-	Env              string
-	From, To         time.Time
-	BaseFrom, BaseTo time.Time
-	AlertingMonitors []datadog.Monitor
-	CurErrors        int
-	BaseErrors       int
-	LogsChecked      bool
-	CurErrRatePct    *float64
-	BaseErrRatePct   *float64
-	CurP95Ms         *float64
-	BaseP95Ms        *float64
+	Service                        string
+	Env                            string
+	From, To                       time.Time
+	BaseFrom, BaseTo               time.Time
+	AlertingMonitors               []datadog.Monitor
+	CurErrors                      int
+	BaseErrors                     int
+	LogsChecked                    bool
+	MonitorErr, LogErr, BaseLogErr string
+	BaseLogsChecked                bool
+	Gathered                       bool
+	CurErrRatePct                  *float64
+	BaseErrRatePct                 *float64
+	CurP95Ms                       *float64
+	BaseP95Ms                      *float64
 }
 
 type deployCheck struct {
@@ -97,15 +120,17 @@ type deployCheck struct {
 }
 
 type deployVerifyReport struct {
-	Service string        `json:"service"`
-	Env     string        `json:"env,omitempty"`
-	Healthy bool          `json:"healthy"`
-	Window  finOpsWindow  `json:"window"`
-	Checks  []deployCheck `json:"checks"`
+	Service     string          `json:"service"`
+	Env         string          `json:"env,omitempty"`
+	Healthy     bool            `json:"healthy"`
+	Verdict     string          `json:"verdict"`
+	PullRequest *pullRequestRef `json:"pullRequest,omitempty"`
+	Window      finOpsWindow    `json:"window"`
+	Checks      []deployCheck   `json:"checks"`
 }
 
 func gatherDeployVerify(service, env string, from, to, baseFrom, baseTo time.Time) deployVerifyFacts {
-	f := deployVerifyFacts{
+	f := deployVerifyFacts{Gathered: true,
 		Service:  service,
 		Env:      env,
 		From:     from,
@@ -132,6 +157,7 @@ func gatherDeployVerify(service, env string, from, to, baseFrom, baseTo time.Tim
 		defer wg.Done()
 		ms, err := client.ListMonitors("", 0)
 		if err != nil {
+			f.MonitorErr = err.Error()
 			return
 		}
 		needle := strings.ToLower(service)
@@ -140,7 +166,13 @@ func gatherDeployVerify(service, env string, from, to, baseFrom, baseTo time.Tim
 			if m.OverallState != "Alert" {
 				continue
 			}
-			if strings.Contains(strings.ToLower(m.Name), needle) || strings.Contains(strings.ToLower(m.Query), "service:"+needle) {
+			if env != "" {
+				if v := tagValue(strings.Join(m.Tags, ","), "env"); v != "" && !strings.EqualFold(v, env) {
+					continue
+				}
+			}
+			names := monitorServices(m)
+			if names[service] || names[needle] || len(names) == 0 && strings.Contains(strings.ToLower(m.Name), needle) {
 				alerting = append(alerting, m)
 			}
 		}
@@ -154,6 +186,7 @@ func gatherDeployVerify(service, env string, from, to, baseFrom, baseTo time.Tim
 		defer wg.Done()
 		res, err := client.AggregateLogs(logQuery, from.UTC().Format(time.RFC3339), to.UTC().Format(time.RFC3339), nil, 1)
 		if err != nil {
+			f.LogErr = err.Error()
 			return
 		}
 		cnt := 0
@@ -171,6 +204,7 @@ func gatherDeployVerify(service, env string, from, to, baseFrom, baseTo time.Tim
 		defer wg.Done()
 		res, err := client.AggregateLogs(logQuery, baseFrom.UTC().Format(time.RFC3339), baseTo.UTC().Format(time.RFC3339), nil, 1)
 		if err != nil {
+			f.BaseLogErr = err.Error()
 			return
 		}
 		cnt := 0
@@ -179,6 +213,7 @@ func gatherDeployVerify(service, env string, from, to, baseFrom, baseTo time.Tim
 		}
 		mu.Lock()
 		f.BaseErrors = cnt
+		f.BaseLogsChecked = true
 		mu.Unlock()
 	}()
 
@@ -253,7 +288,9 @@ func evaluateDeployVerify(f deployVerifyFacts) deployVerifyReport {
 	}
 
 	// Check 1: Alerting monitors.
-	if len(f.AlertingMonitors) > 0 {
+	if f.MonitorErr != "" {
+		rep.Checks = append(rep.Checks, deployCheck{Name: "monitors", Status: "unknown", Detail: f.MonitorErr})
+	} else if len(f.AlertingMonitors) > 0 {
 		names := make([]string, 0, len(f.AlertingMonitors))
 		for _, m := range f.AlertingMonitors {
 			names = append(names, fmt.Sprintf("#%d %s", m.ID, m.Name))
@@ -273,7 +310,9 @@ func evaluateDeployVerify(f deployVerifyFacts) deployVerifyReport {
 	}
 
 	// Check 2: Error logs vs baseline (require absolute floor >= 20 errors and >= 2x baseline).
-	if !f.LogsChecked {
+	if f.Gathered && (!f.LogsChecked || !f.BaseLogsChecked) {
+		rep.Checks = append(rep.Checks, deployCheck{Name: "error_logs", Status: "unknown", Detail: "missing current or baseline logs " + f.LogErr + " " + f.BaseLogErr})
+	} else if !f.LogsChecked {
 		rep.Checks = append(rep.Checks, deployCheck{Name: "error_logs", Status: "skip", Detail: "log search unavailable"})
 	} else if f.CurErrors >= 20 && (f.BaseErrors == 0 || float64(f.CurErrors) >= float64(f.BaseErrors)*2.0) {
 		rep.Healthy = false
@@ -291,7 +330,7 @@ func evaluateDeployVerify(f deployVerifyFacts) deployVerifyReport {
 	}
 
 	// Check 3: APM error rate (fail if >= 1% AND >= 2x baseline or +1pp).
-	if f.CurErrRatePct == nil {
+	if f.CurErrRatePct == nil || f.BaseErrRatePct == nil {
 		rep.Checks = append(rep.Checks, deployCheck{Name: "apm_error_rate", Status: "skip", Detail: "no HTTP trace metrics"})
 	} else {
 		cur := *f.CurErrRatePct
@@ -339,19 +378,30 @@ func evaluateDeployVerify(f deployVerifyFacts) deployVerifyReport {
 		} else {
 			rep.Checks = append(rep.Checks, deployCheck{
 				Name:   "apm_p95_latency",
-				Status: "pass",
-				Detail: fmt.Sprintf("p95 %.0fms (no baseline)", cur),
+				Status: "skip", Detail: fmt.Sprintf("p95 %.0fms (no baseline)", cur),
 			})
 		}
 	}
 
+	rep.Verdict = "healthy"
+	if !rep.Healthy {
+		rep.Verdict = "degraded"
+	} else {
+		for _, check := range rep.Checks {
+			if check.Status != "pass" {
+				rep.Verdict = "unknown"
+				rep.Healthy = false
+				break
+			}
+		}
+	}
 	return rep
 }
 
 func renderDeployVerifyTTY(rep deployVerifyReport) {
 	verdict := ui.SuccessStyle.Render("HEALTHY")
 	if !rep.Healthy {
-		verdict = ui.ErrorStyle.Render("DEGRADED")
+		verdict = ui.ErrorStyle.Render(strings.ToUpper(rep.Verdict))
 	}
 	fmt.Printf("\n  %s  %s\n", lipgloss.NewStyle().Bold(true).Render(rep.Service), verdict)
 	fmt.Println(ui.Dimmed.Render(fmt.Sprintf("  Window: %s → %s", rep.Window.From, rep.Window.To)))
@@ -375,7 +425,7 @@ func renderDeployVerifyMD(rep deployVerifyReport) string {
 	var b strings.Builder
 	verdict := "HEALTHY"
 	if !rep.Healthy {
-		verdict = "DEGRADED"
+		verdict = strings.ToUpper(rep.Verdict)
 	}
 	fmt.Fprintf(&b, "# Deploy verify: %s — **%s**\n\n", rep.Service, verdict)
 	fmt.Fprintf(&b, "- Window: %s → %s\n\n", rep.Window.From, rep.Window.To)
@@ -391,5 +441,6 @@ func init() {
 	deployVerifyCmd.Flags().StringVar(&verifyCompare, "compare", "24h", "Baseline offset (e.g. 24h, 7d)")
 	deployVerifyCmd.Flags().BoolVar(&verifyJSON, "json", false, "Output as JSON")
 	deployVerifyCmd.Flags().BoolVar(&verifyMD, "md", false, "Output as Markdown")
+	deployVerifyCmd.Flags().StringVar(&githubPR, "github-pr", "", "Read PR metadata with gh, without posting")
 	deployCmd.AddCommand(deployVerifyCmd)
 }

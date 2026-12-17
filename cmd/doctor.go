@@ -9,6 +9,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,7 +48,7 @@ func printCheck(c check) {
 	}
 }
 
-var doctorJSON bool
+var doctorJSON, doctorPerf bool
 
 var doctorCmd = &cobra.Command{
 	Use:   "doctor",
@@ -74,6 +75,8 @@ var errChecksFailed = errors.New("some checks failed")
 
 func runDoctor(p *config.Profile, jsonOut bool) error {
 	var all []check
+	timings := map[string]float64{}
+	started := time.Now()
 	section := ""
 	emit := func(c check) {
 		all = append(all, c)
@@ -88,6 +91,12 @@ func runDoctor(p *config.Profile, jsonOut bool) error {
 		printCheck(c)
 	}
 	spin := func(label string, fn func()) {
+		begin := time.Now()
+		defer func() {
+			if doctorPerf {
+				timings[label] = float64(time.Since(begin).Microseconds()) / 1000
+			}
+		}()
 		if jsonOut {
 			fn()
 			return
@@ -111,6 +120,16 @@ func runDoctor(p *config.Profile, jsonOut bool) error {
 	for _, c := range datadogChecks(p, spin) {
 		emit(c)
 	}
+	if doctorPerf {
+		for _, k := range sortedTimingKeys(timings) {
+			if timings[k] > 1500 {
+				emit(check{Section: "Performance", Name: "latency", Status: "warn", Detail: fmt.Sprintf("%s took %.0f ms", k, timings[k]), Fix: "Check VPN latency and retry pressure."})
+			}
+		}
+		if doctorStats().Limited > 0 {
+			emit(check{Section: "Performance", Name: "rate_limits", Status: "warn", Detail: "Datadog requested a cooldown", Fix: "Reduce concurrent jobs or narrow the query."})
+		}
+	}
 	for _, c := range extraChecks() {
 		emit(c)
 	}
@@ -125,7 +144,11 @@ func runDoctor(p *config.Profile, jsonOut bool) error {
 		}
 	}
 	if jsonOut {
-		if err := printJSON(map[string]any{"ok": failed == 0, "checks": all}); err != nil {
+		out := map[string]any{"ok": failed == 0, "checks": all}
+		if doctorPerf {
+			out["performance"] = map[string]any{"total_ms": time.Since(started).Milliseconds(), "timings_ms": timings, "access_probes": doctorStats()}
+		}
+		if err := printJSON(out); err != nil {
 			return err
 		}
 	} else {
@@ -139,6 +162,13 @@ func runDoctor(p *config.Profile, jsonOut bool) error {
 			fmt.Println("  " + wzOK.Render("Everything works."))
 		}
 		fmt.Println()
+	}
+	if doctorPerf && !jsonOut {
+		for _, k := range sortedTimingKeys(timings) {
+			fmt.Printf("  %-36s %8.1f ms\n", k, timings[k])
+		}
+		st := doctorStats()
+		fmt.Printf("  Authenticated API: %d requests, %d retries, %d rate limits, %d cache hits, %d bytes\n", st.Requests, st.Retries, st.Limited, st.Hits, st.Bytes)
 	}
 	if failed > 0 {
 		return quietError{errChecksFailed} // the checklist already explains it
@@ -257,7 +287,17 @@ func datadogChecks(p *config.Profile, spin func(string, func())) []check {
 	out = append(out, check{Section: sec, Name: "site", Status: "ok", Detail: site + " (" + config.SiteLabel(site) + ") is reachable"})
 
 	var valid bool
-	spin("Checking the API key", func() { valid, err = validateAPIKey(site, p.APIKey) })
+	spin("Checking the API key", func() {
+		if p == cfg && client != nil {
+			result, e := client.Validate()
+			err = e
+			if e == nil {
+				valid = result.Valid
+			}
+			return
+		}
+		valid, err = validateAPIKey(site, p.APIKey)
+	})
 	switch {
 	case err != nil:
 		return append(out, check{Section: sec, Name: "api_key", Status: "fail", Detail: "Couldn't check the API key: " + rootCause(err)})
@@ -273,7 +313,19 @@ func datadogChecks(p *config.Profile, spin func(string, func())) []check {
 	out = append(out, check{Section: sec, Name: "api_key", Status: "ok", Detail: "API key " + config.Mask(p.APIKey) + " is valid"})
 
 	var id identity
-	spin("Checking the application key", func() { id, err = whoAmI(p) })
+	spin("Checking the application key", func() {
+		if p == cfg && client != nil {
+			me, e := client.CurrentUser()
+			err = e
+			if e == nil {
+				id.name = me.Name
+				id.handle = me.Handle
+				id.org, _ = client.OrgName()
+			}
+			return
+		}
+		id, err = whoAmI(p)
+	})
 	if err != nil {
 		return append(out, check{Section: sec, Name: "app_key", Status: "fail",
 			Detail: "The application key " + config.Mask(p.AppKey) + " doesn't work: " + rootCause(err),
@@ -286,7 +338,13 @@ func datadogChecks(p *config.Profile, spin func(string, func())) []check {
 	out = append(out, check{Section: sec, Name: "app_key", Status: "ok", Detail: "Signed in as " + who})
 
 	var access []check
-	spin("Checking what the keys can read", func() { access = accessChecks(buildClient(p)) })
+	spin("Checking what the keys can read", func() {
+		c := client
+		if c == nil || p != cfg {
+			c = buildClient(p)
+		}
+		access = accessChecks(c)
+	})
 	return append(out, access...)
 }
 
@@ -359,8 +417,11 @@ func extraChecks() []check {
 	}
 	add("charts", "ok", "Charts drawn with "+style, fix)
 
+	if _, err := lookTool("codex"); err == nil {
+		add("codex", "ok", "Codex available · use datadog ui --agent codex", "")
+	}
 	if _, err := lookTool("claude"); err != nil {
-		add("claude", "info", "Claude Code isn't installed — needed to investigate alerts with C",
+		add("claude", "info", "Claude Code is unavailable. Use --agent codex if installed.",
 			"Install it from https://claude.com/claude-code")
 	} else {
 		v, _ := probeTool(10*time.Second, "claude", "--version")
@@ -373,15 +434,31 @@ func extraChecks() []check {
 	case os.Getenv("TERM_PROGRAM") == "iTerm.app":
 		add("terminal", "ok", "iTerm2 — investigations open in new tabs", "")
 	case runtime.GOOS == "darwin":
-		add("terminal", "info", "Not iTerm2 — C copies the command to start Claude, for you to paste in a new tab",
+		add("terminal", "info", "Not iTerm2 — C copies the command to start the selected agent, for you to paste in a new tab",
 			"Opening tabs automatically needs iTerm2 (https://iterm2.com)")
 	default:
-		add("terminal", "info", "C copies the command to start Claude, for you to paste in a new tab", "")
+		add("terminal", "info", "C copies the command to start the selected agent, for you to paste in a new tab", "")
 	}
 	return out
 }
 
 func init() {
 	doctorCmd.Flags().BoolVar(&doctorJSON, "json", false, "Output as JSON")
+	doctorCmd.Flags().BoolVar(&doctorPerf, "perf", false, "Report latency, retries and response sizes for access probes")
 	rootCmd.AddCommand(doctorCmd)
+}
+
+func doctorStats() datadog.Stats {
+	if client == nil {
+		return datadog.Stats{}
+	}
+	return client.Stats()
+}
+func sortedTimingKeys(m map[string]float64) []string {
+	var keys []string
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	return keys
 }

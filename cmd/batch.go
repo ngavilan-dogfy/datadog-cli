@@ -90,7 +90,10 @@ Examples:
 }
 
 func runMonitorBatch(r io.Reader, action string, fn func(id int64) error) error {
-	rawIDs := parseBatchMonitorLines(r)
+	rawIDs, err := parseBatchMonitorLines(r)
+	if err != nil {
+		return fmt.Errorf("batch input incomplete: %w", err)
+	}
 	if len(rawIDs) == 0 {
 		return fmt.Errorf("no monitor IDs on stdin")
 	}
@@ -206,22 +209,27 @@ func runMonitorBatch(r io.Reader, action string, fn func(id int64) error) error 
 }
 
 // readStdinLines reads non-empty lines from os.Stdin (used by synthetics too).
-func readStdinLines() []string {
+func readStdinLines() ([]string, error) {
 	var lines []string
 	scanner := bufio.NewScanner(os.Stdin)
+	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
 		if line := strings.TrimSpace(scanner.Text()); line != "" {
 			lines = append(lines, line)
 		}
 	}
-	return lines
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return lines, nil
 }
 
 // parseBatchMonitorLines reads monitor ID tokens from r, ignoring blank lines,
 // '#' comments and TSV header rows ('ID').
-func parseBatchMonitorLines(r io.Reader) []string {
+func parseBatchMonitorLines(r io.Reader) ([]string, error) {
 	var out []string
 	scanner := bufio.NewScanner(r)
+	scanner.Buffer(nil, 1<<20)
 	for scanner.Scan() {
 		line := strings.TrimSpace(scanner.Text())
 		if line == "" || strings.HasPrefix(line, "#") {
@@ -233,7 +241,10 @@ func parseBatchMonitorLines(r io.Reader) []string {
 		}
 		out = append(out, fields[0])
 	}
-	return out
+	if err := scanner.Err(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func init() {

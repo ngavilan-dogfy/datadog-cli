@@ -1,6 +1,7 @@
 package tui
 
 import (
+	"context"
 	"fmt"
 	"math"
 	"net/url"
@@ -17,18 +18,19 @@ import (
 // you type), see it across the time range, read values under a cursor,
 // change the aggregation or the grouping with a key.
 type metricsView struct {
-	ctx     *appCtx
-	query   string
-	draft   string
-	editing bool
-	sugg    []string
-	suggCur int
-	suggGen int
-	data    *widgetData
-	loading bool
-	gen     int
-	cursor  int
-	w, h    int
+	cancel, suggestCancel context.CancelFunc
+	ctx                   *appCtx
+	query                 string
+	draft                 string
+	editing               bool
+	sugg                  []string
+	suggCur               int
+	suggGen               int
+	data                  *widgetData
+	loading               bool
+	gen                   int
+	cursor                int
+	w, h                  int
 }
 
 type metricsDataMsg struct {
@@ -63,7 +65,8 @@ func (v *metricsView) Init() tea.Cmd {
 func (v *metricsView) run() tea.Cmd {
 	v.gen++
 	v.loading = true
-	api, q, gen, tr := v.ctx.api, v.query, v.gen, v.ctx.tr
+	api, q, gen, tr := scopedAPI(v.ctx.api, &v.cancel), v.ctx.scope.metric(v.query), v.gen, v.ctx.tr
+	v.ctx.remember("metrics", v.query, false)
 	return func() tea.Msg {
 		from, to := tr.bounds()
 		d := &widgetData{}
@@ -96,13 +99,16 @@ func (v *metricsView) run() tea.Cmd {
 
 // suggest completes the metric name being typed.
 func (v *metricsView) suggest() tea.Cmd {
+	if v.suggestCancel != nil {
+		v.suggestCancel()
+	}
 	word := metricWord(v.draft)
 	if len(word) < 2 {
 		v.sugg = nil
 		return nil
 	}
 	v.suggGen++
-	api, gen := v.ctx.api, v.suggGen
+	api, gen := scopedAPI(v.ctx.api, &v.suggestCancel), v.suggGen
 	return tickFn(250*time.Millisecond, func(time.Time) tea.Msg {
 		names, _ := api.SearchMetrics(word)
 		return metricSuggestMsg{gen, names}
@@ -231,9 +237,7 @@ func (v *metricsView) Update(msg tea.Msg) (screen, tea.Cmd) {
 func (v *metricsView) editKey(k tea.KeyMsg) (screen, tea.Cmd) {
 	switch k.String() {
 	case "esc":
-		if v.query != "" {
-			v.editing, v.sugg = false, nil
-		}
+		v.editing, v.sugg = false, nil
 		return v, nil
 	case "enter":
 		if len(v.sugg) > 0 && metricWord(v.draft) != "" && !strings.Contains(v.draft, "{") {
@@ -252,7 +256,7 @@ func (v *metricsView) editKey(k tea.KeyMsg) (screen, tea.Cmd) {
 		}
 		return v, nil
 	case "down", "ctrl+n":
-		v.suggCur = min(len(v.sugg)-1, v.suggCur+1)
+		v.suggCur = max(0, min(len(v.sugg)-1, v.suggCur+1))
 		return v, nil
 	case "up", "ctrl+p":
 		v.suggCur = max(0, v.suggCur-1)

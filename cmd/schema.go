@@ -54,7 +54,24 @@ Examples:
 			}
 			target = found
 		}
-		return printJSON(buildSchema(target))
+		schema := buildSchema(target)
+		if compact && !schemaFull {
+			var rows []map[string]any
+			var flatten func(cmdSchema)
+			flatten = func(s cmdSchema) {
+				var names []string
+				for _, f := range s.Flags {
+					names = append(names, f.Name)
+				}
+				rows = append(rows, map[string]any{"name": s.Name, "flags": names, "mutates": s.Mutates, "json_output": s.JSONOutput})
+				for _, c := range s.Subcommands {
+					flatten(c)
+				}
+			}
+			flatten(schema)
+			return printJSON(rows)
+		}
+		return printJSON(schema)
 	},
 }
 
@@ -86,6 +103,11 @@ func buildSchema(c *cobra.Command) cmdSchema {
 		})
 	}
 	c.LocalFlags().VisitAll(collect)
+	if mutates(c) && c.LocalFlags().Lookup("dry-run") == nil {
+		if f := c.InheritedFlags().Lookup("dry-run"); f != nil {
+			collect(f)
+		}
+	}
 
 	for _, sub := range c.Commands() {
 		if sub.Hidden || sub.Name() == "help" || sub.Name() == "completion" {

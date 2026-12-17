@@ -2,7 +2,6 @@ package cmd
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -35,6 +34,7 @@ JSON for scripts and AI agents.
 Get started:
   datadog setup                     Connect to your Datadog, step by step
   datadog ui                        Dashboards, monitors, logs and metrics
+  datadog ui --tab incident         Services, comparisons, split logs and waterfall
   datadog ui --demo                 Look around a made-up org first (no keys)
 
 Ask it (times as people say them: "yesterday 18:00", "hace 2h"):
@@ -43,7 +43,14 @@ Ask it (times as people say them: "yesterday 18:00", "hace 2h"):
   datadog monitors review           Which monitors are noisy, blind or loose, with the fix for each
 
 What's going on?
-  datadog triage                    Alerts, incidents, errors and changes, in one call
+  datadog triage --summary-only     A compact summary, including unavailable sources
+  datadog diagnose api --json       Investigation with dependency and resource detail
+  datadog dependencies api          Sampled downstream graph and latency
+  datadog deploy compare api --versions v1,v2
+  datadog incident timeline         Ordered evidence from events and audit
+  datadog incident postmortem --id <id>     Draft incident report
+  datadog monitors optimize --diff  Simulate threshold changes
+  datadog finops optimize           Model indexed log costs and potential savings
   datadog services context api      One service: monitors, SLOs, errors, deploys
   datadog last                      What just fired, what was just deployed
   datadog correlate --around <time> Every signal around a moment
@@ -74,7 +81,7 @@ Every command adapts to where its output goes: colors in a terminal, TSV
 when piped, --json on most commands. 'datadog schema' lists them all as JSON.
 
 Keep it working:
-  datadog doctor                    Check config, keys and access, with fixes
+  datadog doctor --perf             Check keys, permissions, latency and request counts
   datadog update                    Update to the latest release
   datadog skill install             Teach Claude Code this CLI (/datadog)
 
@@ -89,6 +96,9 @@ every change for the session.`,
 		return welcome()
 	},
 	PersistentPreRunE: func(cmd *cobra.Command, args []string) error {
+		if err := prepareRuntime(cmd, args); err != nil {
+			return err
+		}
 		if profileFlag != "" {
 			if err := config.ValidateProfileName(profileFlag); err != nil {
 				return err
@@ -100,7 +110,7 @@ every change for the session.`,
 		cfg, loadErr = config.LoadActive()
 		if cfg != nil && cfg.IsAuthenticated() {
 			client = buildClient(cfg)
-			client.SetContext(cmd.Context())
+			configureRuntime(cmd)
 			return guardReadOnly(cmd)
 		}
 		if !needsAuth(cmd) {
@@ -122,7 +132,7 @@ every change for the session.`,
 			return notSetUpError()
 		}
 		client = buildClient(cfg)
-		client.SetContext(cmd.Context())
+		configureRuntime(cmd)
 		return guardReadOnly(cmd)
 	},
 }
@@ -132,7 +142,7 @@ func needsAuth(cmd *cobra.Command) bool {
 	if !cmd.HasParent() {
 		return false // bare 'datadog' shows help or the welcome
 	}
-	if cmd == uiCmd && uiDemo {
+	if cmd == uiCmd && uiDemo || cmd == dashboardsLintCmd && lintFile != "" {
 		return false
 	}
 	path := cmd.CommandPath()
@@ -189,22 +199,31 @@ func init() {
 }
 
 func Execute() {
+	registerRuntimeFlags()
 	datadog.UserAgent = "datadog-cli/" + currentBuild().Version
 	rootCmd.SilenceErrors = true
 	notifier := startNotifier()
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	err := rootCmd.ExecuteContext(ctx)
-	if err != nil {
-		var quiet quietError
-		if !errors.As(err, &quiet) && !errors.Is(err, errExitCode2) {
-			fmt.Fprintln(os.Stderr, "Error:", err)
+	if compressor != nil {
+		if e := compressor.Close(); e != nil && err == nil {
+			err = e
 		}
-		if wantsJSON() && !errors.Is(err, errExitCode2) {
-			// One parseable line on stderr for scripts/agents running with --json.
-			if enc, jerr := json.Marshal(map[string]string{"error": err.Error()}); jerr == nil {
-				fmt.Fprintln(os.Stderr, string(enc))
-			}
+		compressor = nil
+	}
+	if cmdCancel != nil {
+		cmdCancel()
+	}
+	if errors.Is(err, errPlan) {
+		return
+	}
+	if err != nil && !errors.Is(err, errExitCode2) {
+		var quiet quietError
+		if wantsJSON() {
+			emitError(err)
+		} else if !errors.As(err, &quiet) {
+			fmt.Fprintln(os.Stderr, "Error:", err)
 		}
 	}
 	notifier.Print(os.Stderr)
@@ -235,7 +254,11 @@ func startNotifier() *selfupdate.Notifier {
 // wantsJSON reports whether --json appeared anywhere on the command line.
 func wantsJSON() bool {
 	for _, a := range os.Args[1:] {
-		if a == "--json" {
+		if a == "--" {
+			break
+		}
+		k, _, _ := strings.Cut(a, "=")
+		if k == "--gzip" || k == "--json" || k == "--jsonl" || k == "--compact" || k == "--fields" || k == "--redact" || k == "--summary-only" || k == "--explain" || k == "--max-bytes" {
 			return true
 		}
 	}

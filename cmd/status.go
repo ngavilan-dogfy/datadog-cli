@@ -2,7 +2,9 @@ package cmd
 
 import (
 	"fmt"
+	"os"
 	"strings"
+	"sync"
 
 	"github.com/ngavilan-dogfy/datadog-cli/datadog"
 	"github.com/ngavilan-dogfy/datadog-cli/ui"
@@ -36,41 +38,68 @@ Examples:
   datadog status --owner me         # only your monitors
   datadog status --team platform    # only the platform team`,
 	RunE: func(cmd *cobra.Command, args []string) error {
-		owner := statusOwner
-		if owner == "me" {
-			// We don't have profile email in config; ask the user to be explicit.
-			return fmt.Errorf("--owner me requires a known email; pass --owner <your-email> instead")
+		owner := strings.TrimSpace(statusOwner)
+		if strings.EqualFold(owner, "me") {
+			me, err := client.CurrentUser()
+			if err != nil {
+				return fmt.Errorf("resolve --owner me: %w", err)
+			}
+			owner = me.Email
+			if owner == "" {
+				owner = me.Handle
+			}
+			if owner == "" {
+				return fmt.Errorf("the application key has no owner handle or email")
+			}
 		}
-
-		// Build monitor search query
-		monQuery := "status:(Alert OR Warn)"
-		if statusTeam != "" {
-			monQuery += " tag:\"team:" + statusTeam + "\""
+		matches := func(email, handle string) bool {
+			return owner == "" || strings.EqualFold(owner, email) || strings.EqualFold(owner, handle)
 		}
-		monRes, _ := client.SearchMonitorsRich(monQuery, 100)
-
-		// Filter by owner (creator.email/handle) if requested
+		var wg sync.WaitGroup
 		var monitors []datadog.MonitorSearchHit
-		if monRes != nil {
-			monitors = monRes.Monitors
+		var openIncidents, incs []datadog.IncidentData
+		var slos []datadog.SLO
+		var me, ie, se error
+		wg.Go(func() {
+			if owner != "" {
+				all, err := client.ListMonitors("", 0)
+				me = err
+				for _, m := range all {
+					if (m.OverallState == "Alert" || m.OverallState == "Warn") && matches(m.Creator.Email, m.Creator.Handle) && (statusTeam == "" || hasTag(m.Tags, "team:"+statusTeam)) {
+						monitors = append(monitors, datadog.MonitorSearchHit{ID: m.ID, Name: m.Name, Type: m.Type, Status: m.OverallState, Tags: m.Tags})
+					}
+				}
+				return
+			}
+			q := "status:(Alert OR Warn)"
+			if statusTeam != "" {
+				q += fmt.Sprintf(" tag:%q", "team:"+statusTeam)
+			}
+			res, err := client.SearchMonitorsRich(q, 100)
+			me = err
+			if err == nil {
+				monitors = res.Monitors
+			}
+		})
+		wg.Go(func() { incs, ie = client.ListIncidents() })
+		wg.Go(func() { slos, se = client.ListSLOs("") })
+		wg.Wait()
+		failed := map[string]string{}
+		for section, e := range map[string]error{"monitors": me, "incidents": ie, "slos": se} {
+			if e != nil {
+				failed[section] = e.Error()
+			}
 		}
-		if owner != "" {
-			// SearchMonitorsRich doesn't return creator — fall back to fetching each.
-			// To keep it fast we do a single page filtered on tags later;
-			// for now we still include all and annotate.
-			// (Future: add a /monitor?creator=... filter when available.)
+		if len(failed) == 3 {
+			return fmt.Errorf("all status sources failed: monitors: %w, incidents: %v, SLOs: %v", me, ie, se)
 		}
-
-		// Incidents
-		var openIncidents []datadog.IncidentData
-		incs, _ := client.ListIncidents()
 		for _, inc := range incs {
 			if strings.EqualFold(inc.Attributes.Status, "resolved") {
 				continue
 			}
 			if owner != "" {
 				if inc.Attributes.CommanderUser == nil ||
-					!strings.EqualFold(inc.Attributes.CommanderUser.Email, owner) {
+					!matches(inc.Attributes.CommanderUser.Email, inc.Attributes.CommanderUser.Handle) {
 					continue
 				}
 			}
@@ -78,9 +107,11 @@ Examples:
 		}
 
 		// SLOs at risk — list all, filter by status
-		slos, _ := client.ListSLOs("")
 		var atRisk []datadog.SLO
 		for _, slo := range slos {
+			if !matches(slo.Creator.Email, slo.Creator.Handle) {
+				continue
+			}
 			st := strings.ToLower(strings.TrimSpace(sloOverallStatus(slo)))
 			if st == "warning" || st == "breached" {
 				if statusTeam != "" && !hasTag(slo.Tags, "team:"+statusTeam) {
@@ -91,16 +122,20 @@ Examples:
 		}
 
 		if statusJSON {
-			return printJSON(map[string]interface{}{
-				"monitors":  monitors,
-				"incidents": openIncidents,
-				"slos":      atRisk,
-			})
+			out := map[string]any{"monitors": monitors, "incidents": openIncidents, "slos": atRisk}
+			if len(failed) > 0 {
+				out["errors"] = failed
+				out["partial"] = true
+			}
+			return printJSON(out)
+		}
+		for k, msg := range failed {
+			fmt.Fprintf(os.Stderr, "Warning: %s unavailable: %s\n", k, msg)
 		}
 		if !isTTY() || statusPlain {
 			return printStatusTSV(monitors, openIncidents, atRisk)
 		}
-		printStatusTTY(monitors, openIncidents, atRisk)
+		printStatusTTY(monitors, openIncidents, atRisk, failed)
 		return nil
 	},
 }
@@ -122,11 +157,13 @@ func hasTag(tags []string, want string) bool {
 	return false
 }
 
-func printStatusTTY(monitors []datadog.MonitorSearchHit, incs []datadog.IncidentData, slos []datadog.SLO) {
+func printStatusTTY(monitors []datadog.MonitorSearchHit, incs []datadog.IncidentData, slos []datadog.SLO, failed map[string]string) {
 	fmt.Println(ui.Title.Render(" org status"))
 
 	fmt.Println(ui.SectionHeader.Render(fmt.Sprintf("  Monitors triggered (%d)", len(monitors))))
-	if len(monitors) == 0 {
+	if failed["monitors"] != "" {
+		fmt.Println("    unavailable")
+	} else if len(monitors) == 0 {
 		fmt.Println(ui.Dimmed.Render("    (all clear)"))
 	} else {
 		for _, m := range monitors {
@@ -139,7 +176,9 @@ func printStatusTTY(monitors []datadog.MonitorSearchHit, incs []datadog.Incident
 	}
 
 	fmt.Println(ui.SectionHeader.Render(fmt.Sprintf("  Open incidents (%d)", len(incs))))
-	if len(incs) == 0 {
+	if failed["incidents"] != "" {
+		fmt.Println("    unavailable")
+	} else if len(incs) == 0 {
 		fmt.Println(ui.Dimmed.Render("    (none)"))
 	} else {
 		for _, inc := range incs {
@@ -156,7 +195,9 @@ func printStatusTTY(monitors []datadog.MonitorSearchHit, incs []datadog.Incident
 	}
 
 	fmt.Println(ui.SectionHeader.Render(fmt.Sprintf("  SLOs at risk (%d)", len(slos))))
-	if len(slos) == 0 {
+	if failed["slos"] != "" {
+		fmt.Println("    unavailable")
+	} else if len(slos) == 0 {
 		fmt.Println(ui.Dimmed.Render("    (none)"))
 	} else {
 		for _, s := range slos {

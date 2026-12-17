@@ -106,6 +106,9 @@ var gcpProjectsCmd = &cobra.Command{
 		}
 
 		if account.Meta == nil || len(account.Meta.AccessibleProjects) == 0 {
+			if integrationsJSON {
+				return printJSON([]string{})
+			}
 			fmt.Println(ui.Dimmed.Render("  No accessible projects found."))
 			return nil
 		}
